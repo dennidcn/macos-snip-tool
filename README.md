@@ -1,0 +1,49 @@
+# MacSnip — Windows 11 Snipping Tool for macOS
+
+A native macOS (Swift + AppKit + SwiftUI + ScreenCaptureKit + Vision) implementation of the Windows 11 Snipping Tool.
+
+## Features
+- **4 Snipping Modes** with frozen Retina screen capture (menus, hover states, and tooltips stay frozen while you snip):
+  - **Rectangle** (`1`): Drag any rectangle with live pixel dimension badge.
+  - **Window** (`2`): Hover to highlight any open window with its title; click to capture it cleanly (with optional drop shadow).
+  - **Full screen** (`3`): Click any display to capture the entire monitor.
+  - **Freeform** (`4`): Draw any lasso shape; exports tightly cropped with transparent background outside the shape.
+- **Floating Windows 11 Capture Bar**: Top-center mode switcher pill right on the frozen capture overlay (`Esc` to cancel).
+- **Capture Delay Timer**: `No delay`, `3 seconds`, `5 seconds`, or `10 seconds` with a floating countdown HUD.
+- **Annotation & Markup Editor**:
+  - **Ballpoint Pen** (color swatches + size slider; hold `Shift` for straight lines)
+  - **Highlighter** (translucent multiply-blend neon swatches + thickness slider)
+  - **Shapes** (Rectangle, Ellipse, Line, Arrow + tinted fill toggle; hold `Shift` for perfect squares/circles/45° angles)
+  - **Stroke Eraser** (click/drag to remove individual strokes or shapes, plus **Erase all ink**)
+  - **Image Crop** (8-handle crop box with rule-of-thirds grid, Apply/Cancel, and full Undo/Redo)
+  - **Text Actions (Vision OCR)**: Highlight detected text blocks, **Copy all text**, click individual lines to copy or redact, or **Quick redact** emails and phone numbers in one click.
+  - **Undo / Redo** (`⌘Z` / `⌘⇧Z`), **Copy** (`⌘C`), **Save As…** (`⌘S`), **Share**, and Zoom controls.
+- **Global Hotkey & Menu Bar Icon**:
+  - Defaults to **`⌃⇧S` (Control + Shift + S)** — if you swap Control and Command in macOS Settings, this maps to your physical **Command (Win) + Shift + S** keys!
+  - Customizable via the live Shortcut Recorder in Settings.
+  - Menu bar scissors icon for one-click snips.
+- **Post-Capture Workflow**:
+  - Auto-copies to clipboard and immediately opens the Editor window by default.
+  - Switchable in Settings to Windows 11's **floating bottom-right preview toast** mode, plus optional auto-save to `~/Pictures/Screenshots`.
+
+## Build & Run
+```bash
+git clone https://github.com/dennidcn/macos-snip-tool.git
+cd macos-snip-tool
+chmod +x scripts/build_app.sh
+./scripts/build_app.sh
+open "build/Snipping Tool.app"
+```
+
+To install permanently into Applications:
+```bash
+cp -R "build/Snipping Tool.app" /Applications/
+```
+
+> **First-run permission**: macOS requires granting **Screen & System Audio Recording** access in *System Settings → Privacy & Security → Screen & System Audio Recording*. After enabling it, quit and reopen Snipping Tool.
+
+## AI Disclosure
+This project was designed and built with assistance from **Google Antigravity** (powered by Gemini).
+
+## License
+MIT — see [LICENSE](LICENSE).

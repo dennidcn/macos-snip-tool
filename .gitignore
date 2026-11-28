@@ -1,0 +1,11 @@
+# Swift Package Manager / Build artifacts
+.build/
+.swiftpm/
+build/
+*.xcodeproj/
+*.xcworkspace/
+
+# macOS metadata
+.DS_Store
+*.swp
+*~
