@@ -18,7 +18,9 @@ public final class SettingsViewModel: ObservableObject {
     }
 
     public func startRecording(settings: AppSettings) {
+        stopRecording()
         isRecordingShortcut = true
+        GlobalHotkeyManager.shared.suspend()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             if event.keyCode == 53 { // Escape cancels recording
@@ -35,10 +37,14 @@ public final class SettingsViewModel: ObservableObject {
     }
 
     public func stopRecording() {
+        let wasRecording = isRecordingShortcut
         isRecordingShortcut = false
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
+        }
+        if wasRecording {
+            GlobalHotkeyManager.shared.resume()
         }
     }
 

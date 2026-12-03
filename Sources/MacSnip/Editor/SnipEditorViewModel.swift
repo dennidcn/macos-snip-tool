@@ -263,10 +263,14 @@ public final class SnipEditorViewModel: ObservableObject {
 
     public func renderedImage() -> CGImage? {
         guard let img = baseImage else { return nil }
+        let addBorder = AppSettings.shared.addBorderToSnips
+        if annotations.isEmpty && !addBorder {
+            return img
+        }
         return ImageProcessing.renderCompositedImage(
             baseImage: img,
             annotations: annotations,
-            addBorder: AppSettings.shared.addBorderToSnips
+            addBorder: addBorder
         )
     }
 

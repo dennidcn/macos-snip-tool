@@ -1,4 +1,5 @@
 import Testing
+import AppKit
 import CoreGraphics
 import Carbon
 @testable import MacSnipCore
@@ -131,5 +132,68 @@ struct MacSnipTests {
         #expect(HotkeyFormatter.displayString(for: .defaultSnip) == "⌃⇧S")
         let cmdShift4 = HotkeyConfig(keyCode: UInt32(kVK_ANSI_4), modifiers: UInt32(cmdKey | shiftKey))
         #expect(HotkeyFormatter.displayString(for: cmdShift4) == "⇧⌘4")
+    }
+
+    @Test func captureTimeoutReturnsValueBeforeDeadline() async throws {
+        let value = try await withCaptureTimeout(seconds: 1.0) {
+            try await Task.sleep(nanoseconds: 10_000_000)
+            return 42
+        }
+        #expect(value == 42)
+    }
+
+    @Test func captureTimeoutEscapesStalledOperation() async {
+        let start = CFAbsoluteTimeGetCurrent()
+        do {
+            let _: Int = try await withCaptureTimeout(seconds: 0.08) {
+                // Simulate a non-cooperative / stalled XPC completion handler that ignores cancellation
+                // and only returns long after the timeout deadline.
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+                        continuation.resume(returning: 99)
+                    }
+                }
+            }
+            Issue.record("Expected CaptureError.timedOut")
+        } catch let error as CaptureError {
+            #expect(error == .timedOut)
+            let elapsed = CFAbsoluteTimeGetCurrent() - start
+            #expect(elapsed < 0.25)
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+    }
+
+    @Test func imageIOEncodingFormats() {
+        let img = makeSolidImage(width: 64, height: 48, r: 0.4, g: 0.7, b: 0.2)
+        let png = ImageProcessing.pngData(from: img)
+        let jpeg = ImageProcessing.jpegData(from: img, quality: 0.9)
+        let tiff = ImageProcessing.tiffData(from: img)
+
+        #expect(png != nil && !(png?.isEmpty ?? true))
+        #expect(jpeg != nil && !(jpeg?.isEmpty ?? true))
+        #expect(tiff != nil && !(tiff?.isEmpty ?? true))
+    }
+
+    @Test @MainActor func renderedImageSkipsCopyWhenUnmodified() {
+        let img = makeSolidImage(width: 80, height: 60)
+        let vm = SnipEditorViewModel()
+        let originalBorderSetting = AppSettings.shared.addBorderToSnips
+        AppSettings.shared.addBorderToSnips = false
+        defer { AppSettings.shared.addBorderToSnips = originalBorderSetting }
+
+        vm.loadNewSnip(img)
+        let rendered = vm.renderedImage()
+        #expect(rendered === img)
+    }
+
+    @Test @MainActor func screenshotBackgroundViewHostsImageLayerImmediately() {
+        let img = makeSolidImage(width: 100, height: 50)
+        let view = ScreenshotBackgroundView(frame: NSRect(x: 0, y: 0, width: 100, height: 50), image: img, backingScale: 2.0)
+        #expect(view.isFlipped == false)
+        #expect(view.isOpaque == true)
+        #expect(view.layer != nil)
+        #expect(view.layer?.contents != nil)
+        #expect(view.layer?.contentsScale == 2.0)
     }
 }

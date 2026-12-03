@@ -90,9 +90,14 @@ private struct FloatingCaptureToolbar: View {
 public final class CaptureOverlayController {
     private var overlayPanels: [NSPanel] = []
     private var overlayViews: [CaptureOverlayView] = []
+
+    // Pre-warmed & reused floating toolbar panel to eliminate SwiftUI layout cost on every snip trigger.
     private var toolbarPanel: NSPanel?
     private var toolbarState: OverlayToolbarState?
+    private var toolbarSize: NSSize = NSSize(width: 430, height: 46)
+
     private var keyMonitor: Any?
+    private var windowHydrationTask: Task<Void, Never>?
 
     private var onComplete: ((CGImage?) -> Void)?
     private var activeFrozenDisplays: [FrozenDisplay] = []
@@ -100,6 +105,51 @@ public final class CaptureOverlayController {
     public var isActive: Bool { !overlayPanels.isEmpty }
 
     public init() {}
+
+    /// Pre-creates and lays out the floating capture toolbar once so snip presentation is instantaneous.
+    public func prewarmToolbar() {
+        ensureToolbarReady(initialMode: AppSettings.shared.defaultMode)
+    }
+
+    private func ensureToolbarReady(initialMode: SnipMode) {
+        if let state = toolbarState, toolbarPanel != nil {
+            state.mode = initialMode
+            return
+        }
+
+        let state = OverlayToolbarState(mode: initialMode)
+        self.toolbarState = state
+
+        let toolbarView = FloatingCaptureToolbar(
+            state: state,
+            onSelectMode: { [weak self] mode in
+                self?.setMode(mode)
+            },
+            onCancel: { [weak self] in
+                self?.cancel()
+            }
+        )
+
+        let hosting = NSHostingView(rootView: toolbarView)
+        let fitting = hosting.fittingSize
+        let size = NSSize(width: max(430, fitting.width), height: max(46, fitting.height))
+        self.toolbarSize = size
+
+        let panel = OverlayPanel(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications, .stationary, .ignoresCycle]
+        panel.contentView = hosting
+        self.toolbarPanel = panel
+    }
 
     public func present(
         frozenDisplays: [FrozenDisplay],
@@ -110,14 +160,15 @@ public final class CaptureOverlayController {
         self.onComplete = onComplete
         self.activeFrozenDisplays = frozenDisplays
 
-        let state = OverlayToolbarState(mode: initialMode)
-        self.toolbarState = state
+        ensureToolbarReady(initialMode: initialMode)
 
         // Determine active screen (where the mouse currently is) for the top floating toolbar
         let mouseLoc = NSEvent.mouseLocation
         let activeScreen = frozenDisplays.first { $0.screen.frame.contains(mouseLoc) }?.screen
             ?? NSScreen.main
             ?? frozenDisplays.first?.screen
+
+        var activePanel: NSPanel?
 
         for display in frozenDisplays {
             let screenFrame = display.screen.frame
@@ -128,12 +179,12 @@ public final class CaptureOverlayController {
                 defer: false
             )
             panel.level = .screenSaver
-            panel.backgroundColor = .clear
-            panel.isOpaque = false
+            panel.backgroundColor = .black
+            panel.isOpaque = true
             panel.hasShadow = false
             panel.ignoresMouseEvents = false
             panel.hidesOnDeactivate = false
-            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications, .stationary, .ignoresCycle]
 
             let view = CaptureOverlayView(
                 frame: NSRect(origin: .zero, size: screenFrame.size),
@@ -151,10 +202,10 @@ public final class CaptureOverlayController {
             }
 
             panel.contentView = view
-            panel.setFrame(screenFrame, display: true)
+            panel.setFrame(screenFrame, display: false)
             panel.orderFrontRegardless()
             if display.screen == activeScreen {
-                panel.makeKeyAndOrderFront(nil)
+                activePanel = panel
             }
 
             overlayPanels.append(panel)
@@ -163,34 +214,64 @@ public final class CaptureOverlayController {
 
         // Present the Windows 11-style floating top capture pill above the overlays
         if let targetScreen = activeScreen {
-            presentFloatingToolbar(on: targetScreen, state: state)
+            presentFloatingToolbar(on: targetScreen)
         }
 
-        // Local Escape key monitor so Escape works even if the floating toolbar has focus
+        // Activate so Esc, 1-4 mode shortcuts, and the crosshair cursor work immediately without clicking first.
+        NSApp.activate(ignoringOtherApps: true)
+        activePanel?.makeKeyAndOrderFront(nil)
+
+        // Local monitor so Esc and 1-4 mode shortcuts work reliably regardless of whether an overlay or toolbar is key.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
             if event.keyCode == 53 {
-                self?.cancel()
+                self.cancel()
                 return nil
+            }
+            if event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
+                switch event.charactersIgnoringModifiers {
+                case "1":
+                    self.setMode(.rectangle)
+                    return nil
+                case "2":
+                    self.setMode(.window)
+                    return nil
+                case "3":
+                    self.setMode(.fullScreen)
+                    return nil
+                case "4":
+                    self.setMode(.freeform)
+                    return nil
+                default:
+                    break
+                }
             }
             return event
         }
+
+        // If displays were captured via the fast cached path without waiting for window enumeration,
+        // hydrate window metadata asynchronously in the background so switching to Window mode is seamless.
+        if frozenDisplays.contains(where: { !$0.hasLoadedWindows }) {
+            let displayFrames = frozenDisplays.map { ($0.displayID, $0.scDisplay.frame) }
+            windowHydrationTask = Task(priority: .userInitiated) { [weak self] in
+                let metadataByDisplayID = await ScreenCaptureEngine.shared.fetchWindowsForDisplays(displayFrames)
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self, self.isActive else { return }
+                    for view in self.overlayViews {
+                        if let meta = metadataByDisplayID[view.frozenDisplay.displayID] {
+                            view.updateWindows(meta.windows, scWindowsByID: meta.scWindowsByID)
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    private func presentFloatingToolbar(on screen: NSScreen, state: OverlayToolbarState) {
-        let toolbarView = FloatingCaptureToolbar(
-            state: state,
-            onSelectMode: { [weak self] mode in
-                self?.setMode(mode)
-            },
-            onCancel: { [weak self] in
-                self?.cancel()
-            }
-        )
-
-        let hosting = NSHostingView(rootView: toolbarView)
-        let fitting = hosting.fittingSize
-        let width = max(430, fitting.width)
-        let height = max(46, fitting.height)
+    private func presentFloatingToolbar(on screen: NSScreen) {
+        guard let panel = toolbarPanel else { return }
+        let width = toolbarSize.width
+        let height = toolbarSize.height
 
         let frame = NSRect(
             x: screen.frame.midX - width / 2,
@@ -198,22 +279,8 @@ public final class CaptureOverlayController {
             width: width,
             height: height
         )
-
-        let panel = OverlayPanel(
-            contentRect: frame,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
-        panel.backgroundColor = .clear
-        panel.isOpaque = false
-        panel.hasShadow = false
-        panel.hidesOnDeactivate = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        panel.contentView = hosting
+        panel.setFrame(frame, display: false)
         panel.orderFrontRegardless()
-        toolbarPanel = panel
     }
 
     public func setMode(_ mode: SnipMode) {
@@ -290,15 +357,16 @@ public final class CaptureOverlayController {
     }
 
     public func dismiss() {
+        windowHydrationTask?.cancel()
+        windowHydrationTask = nil
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
         }
         toolbarPanel?.orderOut(nil)
-        toolbarPanel = nil
-        toolbarState = nil
         for panel in overlayPanels {
             panel.orderOut(nil)
+            panel.contentView = nil
         }
         overlayPanels.removeAll()
         overlayViews.removeAll()

@@ -88,7 +88,8 @@ public final class DelayCountdownHUD {
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications]
         panel.contentView = hosting
         panel.orderFrontRegardless()
         self.panel = panel
@@ -100,8 +101,9 @@ public final class DelayCountdownHUD {
                     hudState.secondsRemaining -= 1
                 } else {
                     self.cancelSilent()
-                    // Give WindowServer 80ms to remove the HUD before ScreenCaptureKit freezes the screen
-                    try? await Task.sleep(nanoseconds: 80_000_000)
+                    if !ScreenCaptureEngine.shared.hasCachedOwnAppExclusion {
+                        try? await Task.sleep(nanoseconds: 20_000_000)
+                    }
                     onFire()
                 }
             }

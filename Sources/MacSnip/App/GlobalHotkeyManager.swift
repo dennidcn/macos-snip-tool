@@ -7,18 +7,56 @@ import AppKit
 public final class GlobalHotkeyManager {
     public static let shared = GlobalHotkeyManager()
 
+    private static let signature: OSType = 0x4D534E50 // 'MSNP'
+    private static let hotKeyNumericID: UInt32 = 1
+
     private var hotKeyRef: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
     private var handler: (() -> Void)?
+    private var currentConfig: HotkeyConfig?
+    private var isSuspended = false
 
-    private let hotKeyID = EventHotKeyID(signature: OSType(0x4D534E50), id: 1) // 'MSNP'
+    public private(set) var isRegistered: Bool = false
+
+    private let hotKeyID = EventHotKeyID(signature: signature, id: hotKeyNumericID)
 
     private init() {}
 
-    public func register(config: HotkeyConfig, onTrigger: @escaping () -> Void) {
+    @discardableResult
+    public func register(config: HotkeyConfig, onTrigger: @escaping () -> Void) -> Bool {
         unregister()
+        self.currentConfig = config
         self.handler = onTrigger
+        self.isSuspended = false
 
+        return installHandlerAndRegister(config: config)
+    }
+
+    /// Temporarily unregisters the active Carbon hotkey (e.g. while recording a new shortcut in Settings)
+    /// without discarding the configured handler so `resume()` can restore it cleanly.
+    public func suspend() {
+        guard !isSuspended else { return }
+        isSuspended = true
+        if let ref = hotKeyRef {
+            UnregisterEventHotKey(ref)
+            hotKeyRef = nil
+        }
+        isRegistered = false
+    }
+
+    /// Restores a previously suspended hotkey if it was not already re-registered with a new binding.
+    @discardableResult
+    public func resume() -> Bool {
+        guard isSuspended else { return isRegistered }
+        isSuspended = false
+        guard let config = currentConfig, handler != nil else { return false }
+        if eventHandlerRef == nil {
+            return installHandlerAndRegister(config: config)
+        }
+        return registerHotKeyRef(config: config)
+    }
+
+    private func installHandlerAndRegister(config: HotkeyConfig) -> Bool {
         var eventType = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
             eventKind: UInt32(kEventHotKeyPressed)
@@ -39,10 +77,20 @@ public final class GlobalHotkeyManager {
                     nil,
                     &incomingID
                 )
-                if status == noErr && incomingID.id == 1 {
+                if status == noErr,
+                   incomingID.signature == GlobalHotkeyManager.signature,
+                   incomingID.id == GlobalHotkeyManager.hotKeyNumericID {
                     let mgr = Unmanaged<GlobalHotkeyManager>.fromOpaque(userData).takeUnretainedValue()
-                    Task { @MainActor in
-                        mgr.handler?()
+                    if Thread.isMainThread {
+                        MainActor.assumeIsolated {
+                            mgr.fireIfActive()
+                        }
+                    } else {
+                        DispatchQueue.main.async {
+                            MainActor.assumeIsolated {
+                                mgr.fireIfActive()
+                            }
+                        }
                     }
                 }
                 return noErr
@@ -53,7 +101,19 @@ public final class GlobalHotkeyManager {
             &eventHandlerRef
         )
 
-        guard installStatus == noErr else { return }
+        guard installStatus == noErr else {
+            isRegistered = false
+            return false
+        }
+
+        return registerHotKeyRef(config: config)
+    }
+
+    private func registerHotKeyRef(config: HotkeyConfig) -> Bool {
+        if let existing = hotKeyRef {
+            UnregisterEventHotKey(existing)
+            hotKeyRef = nil
+        }
 
         var ref: EventHotKeyRef?
         let regStatus = RegisterEventHotKey(
@@ -64,9 +124,18 @@ public final class GlobalHotkeyManager {
             0,
             &ref
         )
-        if regStatus == noErr {
+        if regStatus == noErr, let ref {
             self.hotKeyRef = ref
+            self.isRegistered = true
+            return true
         }
+        self.isRegistered = false
+        return false
+    }
+
+    private func fireIfActive() {
+        guard !isSuspended else { return }
+        handler?()
     }
 
     public func unregister() {
@@ -78,6 +147,8 @@ public final class GlobalHotkeyManager {
             RemoveEventHandler(handlerRef)
             eventHandlerRef = nil
         }
+        isRegistered = false
+        isSuspended = false
     }
 }
 

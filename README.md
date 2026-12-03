@@ -23,8 +23,8 @@ A native macOS (Swift + AppKit + SwiftUI + ScreenCaptureKit + Vision) implementa
   - Customizable via the live Shortcut Recorder in Settings.
   - Menu bar scissors icon for one-click snips.
 - **Post-Capture Workflow**:
-  - Auto-copies to clipboard and immediately opens the Editor window by default.
-  - Switchable in Settings to Windows 11's **floating bottom-right preview toast** mode, plus optional auto-save to `~/Pictures/Screenshots`.
+  - Auto-copies to clipboard and shows a **floating bottom-right preview toast (Win+Shift+S style)** by default so you stay right on your current desktop or fullscreen app.
+  - Switchable in Settings to immediately open the Editor window, plus optional auto-save to `~/Pictures/Screenshots`.
 
 ## Build & Run
 ```bash

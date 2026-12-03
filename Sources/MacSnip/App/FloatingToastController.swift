@@ -103,6 +103,8 @@ public final class FloatingToastController {
     private var panel: NSPanel?
     private var dismissTimer: Timer?
 
+    public var isVisible: Bool { panel?.isVisible ?? false }
+
     public init() {}
 
     public func show(
@@ -135,7 +137,10 @@ public final class FloatingToastController {
 
         let hosting = NSHostingView(rootView: view)
         let size = NSSize(width: 312, height: max(246, hosting.fittingSize.height + 12))
-        let screen = NSScreen.main ?? NSScreen.screens.first
+        let mouseLoc = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(mouseLoc) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
 
         let frame = NSRect(
@@ -155,7 +160,8 @@ public final class FloatingToastController {
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications]
         panel.contentView = hosting
         panel.orderFrontRegardless()
         self.panel = panel

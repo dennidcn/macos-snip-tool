@@ -3,6 +3,13 @@ import SwiftUI
 
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private enum CaptureSessionState: Equatable {
+        case idle
+        case countingDown
+        case capturingScreens(generation: UInt64)
+        case overlayActive
+    }
+
     private let settings = AppSettings.shared
     private let settingsViewModel = SettingsViewModel()
     private let editorViewModel = SnipEditorViewModel()
@@ -14,19 +21,38 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem?
 
+    private var appNapActivity: NSObjectProtocol?
+    private var screenParamsObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
+
     private var editorWasVisibleBeforeSnip = false
-    private var isCaptureInFlight = false
+    private var previousFrontmostApp: NSRunningApplication?
+    private var captureState: CaptureSessionState = .idle
+    private var captureGeneration: UInt64 = 0
+    private var captureTask: Task<Void, Never>?
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+
+        // Prevent macOS App Nap from throttling global hotkey wakeups when the editor window is closed.
+        appNapActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "Keep global snip hotkey responsive"
+        )
+
         setupMainMenu()
         setupStatusBarItem()
         setupGlobalHotkey()
+        setupSystemObservers()
         createEditorWindow()
         showEditorWindow()
 
-        // Prompt screen recording permission gently on first run if missing
-        if !ScreenCaptureEngine.shared.hasScreenRecordingPermission() {
+        // Pre-warm the floating capture toolbar and ScreenCaptureKit metadata so the first hotkey press is instant.
+        overlayController.prewarmToolbar()
+        if ScreenCaptureEngine.shared.hasScreenRecordingPermission() {
+            ScreenCaptureEngine.shared.warmUp()
+        } else {
+            // Prompt screen recording permission gently on first run if missing
             ScreenCaptureEngine.shared.requestScreenRecordingPermission()
         }
     }
@@ -37,7 +63,40 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        captureTask?.cancel()
         GlobalHotkeyManager.shared.unregister()
+        if let observer = screenParamsObserver {
+            NotificationCenter.default.removeObserver(observer)
+            screenParamsObserver = nil
+        }
+        if let observer = wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            wakeObserver = nil
+        }
+        if let activity = appNapActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            appNapActivity = nil
+        }
+    }
+
+    private func setupSystemObservers() {
+        screenParamsObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            ScreenCaptureEngine.shared.invalidateCache()
+            ScreenCaptureEngine.shared.warmUp()
+        }
+
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            ScreenCaptureEngine.shared.invalidateCache()
+            ScreenCaptureEngine.shared.warmUp()
+        }
     }
 
     // MARK: - Window Setup
@@ -258,15 +317,30 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     // MARK: - Capture Orchestration
 
     public func startSnip(modeOverride: SnipMode?, respectDelay: Bool) {
-        guard !isCaptureInFlight else { return }
-        if overlayController.isActive {
+        switch captureState {
+        case .overlayActive:
             overlayController.cancel()
             return
+        case .countingDown:
+            countdownHUD.cancel()
+            return
+        case .capturingScreens:
+            // Ignore duplicate hotkey triggers while a capture is actively in flight.
+            return
+        case .idle:
+            break
         }
 
-        isCaptureInFlight = true
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        previousFrontmostApp = (frontApp?.processIdentifier == ownPID) ? nil : frontApp
+
+        let editorVisible = editorWindow?.isVisible ?? false
+        let settingsVisible = settingsWindow?.isVisible ?? false
+        let hadVisibleOwnWindow = editorVisible || settingsVisible || toastController.isVisible
+
+        editorWasVisibleBeforeSnip = editorVisible
         toastController.dismiss()
-        editorWasVisibleBeforeSnip = editorWindow?.isVisible ?? false
         editorWindow?.orderOut(nil)
         settingsWindow?.orderOut(nil)
 
@@ -274,50 +348,88 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         let delaySeconds = respectDelay ? settings.defaultDelay.rawValue : 0
 
         if delaySeconds > 0 {
+            captureState = .countingDown
             countdownHUD.start(
                 seconds: delaySeconds,
                 onFire: { [weak self] in
                     self?.freezeAndShowOverlay(mode: mode)
                 },
                 onCancel: { [weak self] in
-                    self?.isCaptureInFlight = false
-                    if self?.editorWasVisibleBeforeSnip == true {
-                        self?.showEditorWindow()
-                    }
+                    guard let self else { return }
+                    self.captureState = .idle
+                    self.restoreFocusAfterCancel()
                 }
             )
-        } else {
-            // Brief yield so editorWindow.orderOut finishes compositing before freezing the screen
-            Task {
-                try? await Task.sleep(nanoseconds: 90_000_000)
-                self.freezeAndShowOverlay(mode: mode)
+        } else if hadVisibleOwnWindow && !ScreenCaptureEngine.shared.hasCachedOwnAppExclusion {
+            // Rare cold-start case where own app handle isn't cached yet and a window was visible:
+            // brief yield so orderOut commits before capture.
+            captureGeneration &+= 1
+            let gen = captureGeneration
+            captureState = .capturingScreens(generation: gen)
+            captureTask?.cancel()
+            captureTask = Task(priority: .high) { [weak self] in
+                try? await Task.sleep(nanoseconds: 20_000_000)
+                guard let self, !Task.isCancelled else { return }
+                await self.runFreezeAndPresent(mode: mode, generation: gen)
             }
+        } else {
+            // Fast path: 0ms sleep — SCContentFilter excludes MacSnip's own windows at the compositor level.
+            freezeAndShowOverlay(mode: mode)
         }
     }
 
     private func freezeAndShowOverlay(mode: SnipMode) {
-        Task { [weak self] in
+        captureGeneration &+= 1
+        let gen = captureGeneration
+        captureState = .capturingScreens(generation: gen)
+        captureTask?.cancel()
+        captureTask = Task(priority: .high) { [weak self] in
             guard let self else { return }
-            do {
-                let frozenDisplays = try await ScreenCaptureEngine.shared.captureFrozenDisplays()
-                self.overlayController.present(frozenDisplays: frozenDisplays, initialMode: mode) { [weak self] capturedImage in
-                    self?.handleCaptureFinished(image: capturedImage)
-                }
-            } catch {
-                self.isCaptureInFlight = false
-                self.editorViewModel.errorMessage = error.localizedDescription
-                self.showEditorWindow()
+            await self.runFreezeAndPresent(mode: mode, generation: gen)
+        }
+    }
+
+    private func runFreezeAndPresent(mode: SnipMode, generation: UInt64) async {
+        do {
+            let frozenDisplays = try await ScreenCaptureEngine.shared.captureFrozenDisplays(
+                includeWindows: mode == .window
+            )
+            guard case .capturingScreens(let activeGen) = self.captureState, activeGen == generation else {
+                return
+            }
+            self.captureState = .overlayActive
+            self.overlayController.present(frozenDisplays: frozenDisplays, initialMode: mode) { [weak self] capturedImage in
+                self?.handleCaptureFinished(image: capturedImage)
+            }
+        } catch {
+            guard case .capturingScreens(let activeGen) = self.captureState, activeGen == generation else {
+                return
+            }
+            self.captureState = .idle
+            self.previousFrontmostApp = nil
+            self.editorViewModel.errorMessage = error.localizedDescription
+            self.showEditorWindow()
+            if ScreenCaptureEngine.shared.hasScreenRecordingPermission() {
+                ScreenCaptureEngine.shared.warmUp()
             }
         }
     }
 
+    private func restoreFocusAfterCancel() {
+        let prevApp = previousFrontmostApp
+        previousFrontmostApp = nil
+        if editorWasVisibleBeforeSnip {
+            showEditorWindow()
+        } else if let prevApp {
+            prevApp.activate()
+        }
+    }
+
     private func handleCaptureFinished(image: CGImage?) {
-        isCaptureInFlight = false
+        captureState = .idle
 
         guard let image else {
-            if editorWasVisibleBeforeSnip {
-                showEditorWindow()
-            }
+            restoreFocusAfterCancel()
             return
         }
 
@@ -328,24 +440,40 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         editorViewModel.loadNewSnip(image)
 
         let exportImg = editorViewModel.renderedImage() ?? image
-        if settings.autoCopyToClipboard {
-            ImageProcessing.copyToPasteboard(exportImg)
+        let shouldCopy = settings.autoCopyToClipboard
+        let shouldAutoSave = settings.autoSaveSnips
+        let autoSaveDir = settings.autoSaveDirectory
+
+        // Encode PNG at most once when both clipboard copy and auto-save are enabled.
+        let sharedPNG: Data? = (shouldCopy || shouldAutoSave) ? ImageProcessing.pngData(from: exportImg) : nil
+
+        if shouldCopy {
+            ImageProcessing.copyToPasteboard(exportImg, precomputedPNG: sharedPNG)
         }
-        if settings.autoSaveSnips {
-            _ = ImageProcessing.autoSaveImage(exportImg, directoryPath: settings.autoSaveDirectory)
+        if shouldAutoSave {
+            // Write auto-save file off the main thread so post-capture presentation stays instantaneous.
+            Task.detached(priority: .utility) {
+                _ = ImageProcessing.autoSaveImage(exportImg, directoryPath: autoSaveDir, precomputedPNG: sharedPNG)
+            }
         }
+
+        let prevApp = previousFrontmostApp
+        previousFrontmostApp = nil
 
         switch settings.postCaptureBehavior {
         case .openEditor:
             showEditorWindow()
-            if settings.autoCopyToClipboard {
+            if shouldCopy {
                 editorViewModel.showStatus("Snip copied to clipboard")
             }
 
         case .showToast:
+            if let prevApp {
+                prevApp.activate()
+            }
             toastController.show(
                 image: exportImg,
-                copied: settings.autoCopyToClipboard,
+                copied: shouldCopy,
                 onOpenEditor: { [weak self] in
                     self?.showEditorWindow()
                 },

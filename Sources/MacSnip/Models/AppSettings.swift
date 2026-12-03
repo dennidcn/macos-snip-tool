@@ -86,7 +86,7 @@ public final class AppSettings: ObservableObject {
            let b = PostCaptureBehavior(rawValue: raw) {
             self.postCaptureBehavior = b
         } else {
-            self.postCaptureBehavior = .openEditor
+            self.postCaptureBehavior = .showToast
         }
 
         self.autoCopyToClipboard = defaults.object(forKey: Keys.autoCopyToClipboard) as? Bool ?? true

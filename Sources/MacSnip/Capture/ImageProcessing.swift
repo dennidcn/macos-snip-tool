@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import AppKit
+import ImageIO
 import UniformTypeIdentifiers
 
 public enum ImageProcessing {
@@ -344,38 +345,77 @@ public enum ImageProcessing {
         }
     }
 
-    /// Encodes a CGImage to PNG Data.
+    /// Encodes a CGImage to PNG Data via ImageIO (significantly faster than NSBitmapImageRep).
     public static func pngData(from image: CGImage) -> Data? {
-        let rep = NSBitmapImageRep(cgImage: image)
-        return rep.representation(using: .png, properties: [:])
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            data as CFMutableData,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, image, nil)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return data as Data
     }
 
-    /// Encodes a CGImage to JPEG Data.
+    /// Encodes a CGImage to JPEG Data via ImageIO.
     public static func jpegData(from image: CGImage, quality: CGFloat = 0.92) -> Data? {
-        let rep = NSBitmapImageRep(cgImage: image)
-        return rep.representation(using: .jpeg, properties: [.compressionFactor: quality])
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            data as CFMutableData,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: quality
+        ]
+        CGImageDestinationAddImage(dest, image, options as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return data as Data
+    }
+
+    /// Encodes a CGImage to TIFF Data via ImageIO.
+    public static func tiffData(from image: CGImage) -> Data? {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            data as CFMutableData,
+            UTType.tiff.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, image, nil)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return data as Data
     }
 
     /// Copies a CGImage to the macOS general pasteboard as PNG + TIFF so every app pastes it crisply.
     @MainActor
-    public static func copyToPasteboard(_ image: CGImage) {
+    public static func copyToPasteboard(_ image: CGImage, precomputedPNG: Data? = nil) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        let nsImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-        if let png = pngData(from: image) {
+        if let png = precomputedPNG ?? pngData(from: image) {
             let item = NSPasteboardItem()
             item.setData(png, forType: .png)
-            if let tiff = nsImage.tiffRepresentation {
+            if let tiff = tiffData(from: image) {
                 item.setData(tiff, forType: .tiff)
             }
             pasteboard.writeObjects([item])
         } else {
+            let nsImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
             pasteboard.writeObjects([nsImage])
         }
     }
 
     /// Auto-saves a screenshot PNG using Windows 11 Snipping Tool naming convention: `Screenshot YYYY-MM-DD HHMMSS.png`
-    public static func autoSaveImage(_ image: CGImage, directoryPath: String) -> URL? {
+    public static func autoSaveImage(_ image: CGImage, directoryPath: String, precomputedPNG: Data? = nil) -> URL? {
         let fm = FileManager.default
         let dirURL = URL(fileURLWithPath: directoryPath, isDirectory: true)
         try? fm.createDirectory(at: dirURL, withIntermediateDirectories: true)
@@ -390,7 +430,7 @@ public enum ImageProcessing {
             counter += 1
         }
 
-        guard let data = pngData(from: image) else { return nil }
+        guard let data = precomputedPNG ?? pngData(from: image) else { return nil }
         do {
             try data.write(to: fileURL)
             return fileURL

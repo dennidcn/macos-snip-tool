@@ -1,4 +1,6 @@
 import AppKit
+import QuartzCore
+import ScreenCaptureKit
 import SwiftUI
 
 public enum OverlayCaptureResult {
@@ -8,20 +10,66 @@ public enum OverlayCaptureResult {
     case freeform(FrozenDisplay, [CGPoint]) // polygon in pixel coordinates
 }
 
+/// Non-flipped layer-hosting view that displays the frozen CGImage directly via CALayer.contents,
+/// avoiding CPU redraws of full Retina screenshots on every mouse event.
+final class ScreenshotBackgroundView: NSView {
+    override var isFlipped: Bool { false }
+    override var isOpaque: Bool { true }
+
+    init(frame: NSRect, image: CGImage, backingScale: CGFloat) {
+        super.init(frame: frame)
+        let backingLayer = CALayer()
+        backingLayer.contents = image
+        backingLayer.contentsGravity = .resize
+        backingLayer.contentsScale = backingScale
+        backingLayer.isOpaque = true
+        // Setting `layer` before `wantsLayer = true` creates an AppKit layer-hosting view,
+        // guaranteeing `layer` is immediately non-nil and AppKit never overwrites `contents`.
+        self.layer = backingLayer
+        self.wantsLayer = true
+        self.layerContentsRedrawPolicy = .never
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+/// Lightweight transparent overlay view that only renders the dim scrim, selection outline, and HUD badges.
+private final class SelectionChromeView: NSView {
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+
+    weak var owner: CaptureOverlayView?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil // Pass all mouse events through to CaptureOverlayView
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let owner, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        owner.drawSelectionChrome(in: ctx, bounds: bounds)
+    }
+}
+
 /// Interactive full-display frozen capture view replicating Windows 11's Snipping Tool overlay.
 public final class CaptureOverlayView: NSView {
-    public let frozenDisplay: FrozenDisplay
+    public private(set) var frozenDisplay: FrozenDisplay
     public var mode: SnipMode {
         didSet {
             resetInteractionState()
             updateCursor()
-            needsDisplay = true
+            refreshHoverForCurrentMouse()
+            markChromeNeedsDisplay()
         }
     }
 
     public var onCapture: ((OverlayCaptureResult) -> Void)?
     public var onCancel: (() -> Void)?
     public var onModeShortcut: ((SnipMode) -> Void)?
+
+    private let backgroundView: ScreenshotBackgroundView
+    private let chromeView: SelectionChromeView
 
     // Rectangle drag state (view points, top-left origin)
     private var dragStart: CGPoint?
@@ -37,17 +85,46 @@ public final class CaptureOverlayView: NSView {
     private var trackingArea: NSTrackingArea?
 
     public override var isFlipped: Bool { true }
+    public override var isOpaque: Bool { true }
     public override var acceptsFirstResponder: Bool { true }
 
     public init(frame: NSRect, frozenDisplay: FrozenDisplay, mode: SnipMode) {
         self.frozenDisplay = frozenDisplay
         self.mode = mode
+        self.backgroundView = ScreenshotBackgroundView(
+            frame: NSRect(origin: .zero, size: frame.size),
+            image: frozenDisplay.frozenImage,
+            backingScale: frozenDisplay.screen.backingScaleFactor
+        )
+        self.chromeView = SelectionChromeView(frame: NSRect(origin: .zero, size: frame.size))
         super.init(frame: frame)
         wantsLayer = true
+
+        backgroundView.autoresizingMask = [.width, .height]
+        chromeView.autoresizingMask = [.width, .height]
+        chromeView.owner = self
+
+        addSubview(backgroundView)
+        addSubview(chromeView)
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    /// Updates cached window candidates after background ScreenCaptureKit hydration completes.
+    public func updateWindows(_ windows: [WindowCandidate], scWindowsByID: [CGWindowID: SCWindow]) {
+        frozenDisplay.windows = windows
+        frozenDisplay.scWindowsByID = scWindowsByID
+        frozenDisplay.hasLoadedWindows = true
+
+        if mode == .window {
+            refreshHoverForCurrentMouse()
+        }
+    }
+
+    private func markChromeNeedsDisplay() {
+        chromeView.needsDisplay = true
     }
 
     public override func updateTrackingAreas() {
@@ -96,6 +173,27 @@ public final class CaptureOverlayView: NSView {
         super.viewDidMoveToWindow()
         window?.makeFirstResponder(self)
         updateCursor()
+        refreshHoverForCurrentMouse()
+    }
+
+    private func refreshHoverForCurrentMouse() {
+        guard let window else { return }
+        let globalMouse = NSEvent.mouseLocation
+        let inside = window.frame.contains(globalMouse)
+        let mouseChanged = (inside != isMouseInside)
+        isMouseInside = inside
+
+        if !inside {
+            if hoveredWindow != nil || mouseChanged {
+                hoveredWindow = nil
+                markChromeNeedsDisplay()
+            }
+            return
+        }
+
+        let windowPoint = window.convertPoint(fromScreen: globalMouse)
+        let localPoint = convert(windowPoint, from: nil)
+        updateHover(at: localPoint, forceRedrawIfFullScreen: mouseChanged)
     }
 
     public override func keyDown(with event: NSEvent) {
@@ -113,32 +211,38 @@ public final class CaptureOverlayView: NSView {
     }
 
     public override func mouseEntered(with event: NSEvent) {
+        let wasInside = isMouseInside
         isMouseInside = true
         updateCursor()
-        updateHover(with: event)
+        let pt = convert(event.locationInWindow, from: nil)
+        updateHover(at: pt, forceRedrawIfFullScreen: !wasInside)
     }
 
     public override func mouseExited(with event: NSEvent) {
+        let changed = isMouseInside || hoveredWindow != nil
         isMouseInside = false
         hoveredWindow = nil
-        needsDisplay = true
+        if changed {
+            markChromeNeedsDisplay()
+        }
     }
 
     public override func mouseMoved(with event: NSEvent) {
+        let wasInside = isMouseInside
         isMouseInside = true
-        updateHover(with: event)
+        let pt = convert(event.locationInWindow, from: nil)
+        updateHover(at: pt, forceRedrawIfFullScreen: !wasInside)
     }
 
-    private func updateHover(with event: NSEvent) {
-        let pt = convert(event.locationInWindow, from: nil)
+    private func updateHover(at pt: CGPoint, forceRedrawIfFullScreen: Bool) {
         if mode == .window {
             let match = frozenDisplay.windows.first { $0.localFrame.contains(pt) }
             if match?.id != hoveredWindow?.id {
                 hoveredWindow = match
-                needsDisplay = true
+                markChromeNeedsDisplay()
             }
-        } else if mode == .fullScreen {
-            needsDisplay = true
+        } else if mode == .fullScreen && forceRedrawIfFullScreen {
+            markChromeNeedsDisplay()
         }
     }
 
@@ -149,11 +253,11 @@ public final class CaptureOverlayView: NSView {
         case .rectangle:
             dragStart = pt
             dragCurrent = pt
-            needsDisplay = true
+            markChromeNeedsDisplay()
 
         case .freeform:
             freeformPoints = [pt]
-            needsDisplay = true
+            markChromeNeedsDisplay()
 
         case .window:
             if let match = frozenDisplay.windows.first(where: { $0.localFrame.contains(pt) }) {
@@ -170,16 +274,16 @@ public final class CaptureOverlayView: NSView {
         switch mode {
         case .rectangle:
             dragCurrent = pt
-            needsDisplay = true
+            markChromeNeedsDisplay()
         case .freeform:
             if let last = freeformPoints.last {
                 if hypot(pt.x - last.x, pt.y - last.y) >= 2.0 {
                     freeformPoints.append(pt)
-                    needsDisplay = true
+                    markChromeNeedsDisplay()
                 }
             } else {
                 freeformPoints = [pt]
-                needsDisplay = true
+                markChromeNeedsDisplay()
             }
         case .window, .fullScreen:
             break
@@ -195,7 +299,7 @@ public final class CaptureOverlayView: NSView {
             let rect = normalizedRect(from: start, to: pt)
             dragStart = nil
             dragCurrent = nil
-            needsDisplay = true
+            markChromeNeedsDisplay()
 
             if rect.width >= 4 && rect.height >= 4 {
                 let pixelRect = viewRectToPixelRect(rect)
@@ -206,7 +310,7 @@ public final class CaptureOverlayView: NSView {
             freeformPoints.append(pt)
             let captured = freeformPoints
             freeformPoints.removeAll()
-            needsDisplay = true
+            markChromeNeedsDisplay()
 
             if captured.count >= 4 {
                 let pixelPoints = captured.map { viewPointToPixelPoint($0) }
@@ -246,17 +350,8 @@ public final class CaptureOverlayView: NSView {
         )
     }
 
-    public override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-
-        // 1. Draw the frozen Retina screenshot right-side up in our flipped view.
-        ctx.saveGState()
-        ctx.translateBy(x: 0, y: bounds.height)
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(frozenDisplay.frozenImage, in: bounds)
-        ctx.restoreGState()
-
-        // 2. Draw Windows 11-style dim overlay with even-odd cutout for active selection.
+    fileprivate func drawSelectionChrome(in ctx: CGContext, bounds: CGRect) {
+        // Draw Windows 11-style dim overlay with even-odd cutout for active selection.
         let scrimColor = NSColor(calibratedWhite: 0.0, alpha: 0.42).cgColor
         let accentColor = NSColor(srgbRed: 0.0, green: 0.47, blue: 0.84, alpha: 1.0)
 
@@ -264,7 +359,7 @@ public final class CaptureOverlayView: NSView {
         case .rectangle:
             if let start = dragStart, let current = dragCurrent {
                 let sel = normalizedRect(from: start, to: current)
-                drawDimOverlay(in: ctx, color: scrimColor, cutoutRect: sel)
+                drawDimOverlay(in: ctx, bounds: bounds, color: scrimColor, cutoutRect: sel)
 
                 // Crisp Windows 11 selection outline
                 ctx.setStrokeColor(NSColor(calibratedWhite: 0.0, alpha: 0.55).cgColor)
@@ -277,7 +372,7 @@ public final class CaptureOverlayView: NSView {
 
                 let pixelRect = viewRectToPixelRect(sel)
                 let badgeText = "\(Int(pixelRect.width.rounded())) × \(Int(pixelRect.height.rounded()))"
-                drawFloatingBadge(text: badgeText, near: sel)
+                drawFloatingBadge(text: badgeText, near: sel, in: bounds)
             } else {
                 ctx.setFillColor(scrimColor)
                 ctx.fill(bounds)
@@ -286,7 +381,7 @@ public final class CaptureOverlayView: NSView {
         case .window:
             if let win = hoveredWindow {
                 let rect = win.localFrame.intersection(bounds)
-                drawDimOverlay(in: ctx, color: scrimColor, cutoutRect: rect)
+                drawDimOverlay(in: ctx, bounds: bounds, color: scrimColor, cutoutRect: rect)
 
                 // Bright Windows-blue glowing frame around hovered window
                 ctx.setStrokeColor(accentColor.withAlphaComponent(0.35).cgColor)
@@ -299,7 +394,7 @@ public final class CaptureOverlayView: NSView {
 
                 let titleText = win.title.isEmpty ? win.ownerName : "\(win.ownerName) — \(win.title)"
                 let clipped = titleText.count > 48 ? String(titleText.prefix(47)) + "…" : titleText
-                drawFloatingBadge(text: clipped, near: rect)
+                drawFloatingBadge(text: clipped, near: rect, in: bounds)
             } else {
                 ctx.setFillColor(scrimColor)
                 ctx.fill(bounds)
@@ -316,7 +411,7 @@ public final class CaptureOverlayView: NSView {
                 ctx.stroke(bounds.insetBy(dx: 2.5, dy: 2.5))
 
                 let label = "Click anywhere to capture full screen (\(frozenDisplay.frozenImage.width) × \(frozenDisplay.frozenImage.height))"
-                drawCenteredPill(text: label)
+                drawCenteredPill(text: label, in: bounds)
             } else {
                 ctx.setFillColor(scrimColor)
                 ctx.fill(bounds)
@@ -363,7 +458,7 @@ public final class CaptureOverlayView: NSView {
         }
     }
 
-    private func drawDimOverlay(in ctx: CGContext, color: CGColor, cutoutRect: CGRect) {
+    private func drawDimOverlay(in ctx: CGContext, bounds: CGRect, color: CGColor, cutoutRect: CGRect) {
         let path = CGMutablePath()
         path.addRect(bounds)
         path.addRect(cutoutRect)
@@ -374,7 +469,7 @@ public final class CaptureOverlayView: NSView {
         ctx.restoreGState()
     }
 
-    private func drawFloatingBadge(text: String, near rect: CGRect) {
+    private func drawFloatingBadge(text: String, near rect: CGRect, in bounds: CGRect) {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
             .foregroundColor: NSColor.white
@@ -409,7 +504,7 @@ public final class CaptureOverlayView: NSView {
         )
     }
 
-    private func drawCenteredPill(text: String) {
+    private func drawCenteredPill(text: String, in bounds: CGRect) {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 14, weight: .medium),
             .foregroundColor: NSColor.white
