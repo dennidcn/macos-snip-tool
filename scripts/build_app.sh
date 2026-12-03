@@ -35,6 +35,7 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$BIN_PATH" "$MACOS_DIR/$EXECUTABLE_NAME"
 chmod +x "$MACOS_DIR/$EXECUTABLE_NAME"
+strip -S "$MACOS_DIR/$EXECUTABLE_NAME"
 
 # Generate native .icns icon directly in Swift (PNG-backed Apple ICNS container)
 CLANG_MODULE_CACHE_PATH=/tmp/swift-mc SWIFT_MODULECACHE_PATH=/tmp/swift-mc TMPDIR=/tmp swift -module-cache-path /tmp/swift-mc - "$RESOURCES_DIR/AppIcon.icns" <<'SWIFT_ICON'
