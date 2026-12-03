@@ -43,7 +43,7 @@ cp -R "build/Snipping Tool.app" /Applications/
 > **First-run permission**: macOS requires granting **Screen & System Audio Recording** access in *System Settings → Privacy & Security → Screen & System Audio Recording*. After enabling it, quit and reopen Snipping Tool.
 
 ## AI Disclosure
-This project was designed and built with assistance from **Google Antigravity** (powered by Gemini).
+This project was designed and built with assistance from **Google Antigravity** (powered by Gemini 4 Neon) with reviews done by Opus 5.5 via Claude Code.
 
 ## License
 MIT — see [LICENSE](LICENSE).
