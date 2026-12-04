@@ -16,7 +16,7 @@ private struct FloatingToastView: View {
                     Image(systemName: "scissors")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(Color(red: 0.0, green: 0.47, blue: 0.84))
-                    Text("Snipping Tool")
+                    Text("MacSnip")
                         .font(.system(size: 12, weight: .semibold))
                 }
                 Spacer()

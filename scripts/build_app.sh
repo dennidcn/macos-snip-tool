@@ -2,29 +2,58 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_NAME="Snipping Tool"
+APP_NAME="MacSnip"
 EXECUTABLE_NAME="MacSnip"
+BUNDLE_ID="com.macsnip.app"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 CONTENTS="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
 RESOURCES_DIR="$CONTENTS/Resources"
 
-echo "Building $EXECUTABLE_NAME (release)..."
+# Determine version from VERSION env var, latest git tag (stripping leading 'v'), or fallback.
+if [[ -z "${VERSION:-}" ]]; then
+    if GIT_TAG="$(git -C "$ROOT_DIR" describe --tags --abbrev=0 2>/dev/null)"; then
+        VERSION="${GIT_TAG#v}"
+    else
+        VERSION="1.1.0"
+    fi
+fi
+BUILD_NUMBER="${BUILD_NUMBER:-1}"
+UNIVERSAL="${UNIVERSAL:-0}"
+
 cd "$ROOT_DIR"
 mkdir -p /tmp/swift-mc /tmp/swiftpm-cache /tmp/swiftpm-config /tmp/swiftpm-sec
+
+SWIFT_BUILD_ARGS=(
+    -c release
+    --disable-sandbox
+    --cache-path /tmp/swiftpm-cache
+    --config-path /tmp/swiftpm-config
+    --security-path /tmp/swiftpm-sec
+    -Xswiftc -module-cache-path -Xswiftc /tmp/swift-mc
+    -Xcc -fmodules-cache-path=/tmp/swift-mc
+)
+
+if [[ "$UNIVERSAL" == "1" ]]; then
+    echo "Building $EXECUTABLE_NAME v$VERSION (release, universal arm64 + x86_64)..."
+    SWIFT_BUILD_ARGS+=(--arch arm64 --arch x86_64)
+else
+    echo "Building $EXECUTABLE_NAME v$VERSION (release)..."
+fi
+
 CLANG_MODULE_CACHE_PATH=/tmp/swift-mc \
 SWIFT_MODULECACHE_PATH=/tmp/swift-mc \
 TMPDIR=/tmp \
-swift build -c release \
-    --disable-sandbox \
-    --cache-path /tmp/swiftpm-cache \
-    --config-path /tmp/swiftpm-config \
-    --security-path /tmp/swiftpm-sec \
-    -Xswiftc -module-cache-path -Xswiftc /tmp/swift-mc \
-    -Xcc -fmodules-cache-path=/tmp/swift-mc
+swift build "${SWIFT_BUILD_ARGS[@]}"
 
-BIN_PATH="$ROOT_DIR/.build/release/$EXECUTABLE_NAME"
+BIN_DIR="$(
+    CLANG_MODULE_CACHE_PATH=/tmp/swift-mc \
+    SWIFT_MODULECACHE_PATH=/tmp/swift-mc \
+    TMPDIR=/tmp \
+    swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path
+)"
+BIN_PATH="$BIN_DIR/$EXECUTABLE_NAME"
 if [[ ! -f "$BIN_PATH" ]]; then
     echo "Error: Release binary not found at $BIN_PATH"
     exit 1
@@ -155,25 +184,27 @@ cat > "$CONTENTS/Info.plist" <<EOF
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Snipping Tool</string>
+    <string>$APP_NAME</string>
     <key>CFBundleExecutable</key>
     <string>$EXECUTABLE_NAME</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>com.macsnip.snippingtool</string>
+    <string>$BUNDLE_ID</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Snipping Tool</string>
+    <string>$APP_NAME</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>$VERSION</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>$BUILD_NUMBER</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSAppSleepDisabled</key>
@@ -181,12 +212,12 @@ cat > "$CONTENTS/Info.plist" <<EOF
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>Snipping Tool needs Screen Recording access to capture regions, windows, and displays.</string>
+    <string>MacSnip needs Screen Recording access to capture regions, windows, and displays.</string>
 </dict>
 </plist>
 EOF
 
 echo "Ad-hoc signing $APP_BUNDLE..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --force --sign - "$APP_BUNDLE"
 
-echo "Done! Built: $APP_BUNDLE"
+echo "Done! Built: $APP_BUNDLE (v$VERSION)"

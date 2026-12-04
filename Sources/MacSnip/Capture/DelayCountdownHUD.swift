@@ -101,9 +101,6 @@ public final class DelayCountdownHUD {
                     hudState.secondsRemaining -= 1
                 } else {
                     self.cancelSilent()
-                    if !ScreenCaptureEngine.shared.hasCachedOwnAppExclusion {
-                        try? await Task.sleep(nanoseconds: 20_000_000)
-                    }
                     onFire()
                 }
             }

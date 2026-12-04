@@ -261,6 +261,18 @@ public struct SnipDocumentSnapshot {
     }
 }
 
+public enum SnipUndoEntry {
+    /// Lightweight annotation-only snapshot (holds no extra CGImage reference).
+    case annotations([AnnotationItem])
+    /// Image-mutating snapshot (e.g. crop) capturing the prior image and annotations.
+    case imageAndAnnotations(image: CGImage, annotations: [AnnotationItem])
+
+    public var retainsImage: Bool {
+        if case .imageAndAnnotations = self { return true }
+        return false
+    }
+}
+
 public struct WindowCandidate: Identifiable {
     public let id: CGWindowID
     public let title: String

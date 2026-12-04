@@ -128,7 +128,8 @@ public struct SettingsView: View {
                 }
             }
 
-            Section("Capture Appearance") {
+            Section("Appearance") {
+                Toggle("Show MacSnip in Dock (off = menu bar only)", isOn: $settings.showInDock)
                 Toggle("Include drop shadow in Window snips", isOn: $settings.includeWindowShadow)
                 Toggle("Add subtle outline border to snips", isOn: $settings.addBorderToSnips)
                 Toggle("Play shutter sound when capturing", isOn: $settings.playCaptureSound)
@@ -157,7 +158,7 @@ public struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 490, height: 470)
+        .frame(width: 490, height: 500)
         .onDisappear {
             uiState.stopRecording()
         }

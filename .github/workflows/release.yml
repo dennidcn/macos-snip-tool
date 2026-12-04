@@ -1,0 +1,69 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Build universal MacSnip.app
+        env:
+          UNIVERSAL: "1"
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          chmod +x scripts/build_app.sh
+          VERSION="$VERSION" ./scripts/build_app.sh
+          lipo -info "build/MacSnip.app/Contents/MacOS/MacSnip"
+          codesign --verify --strict "build/MacSnip.app"
+
+      - name: Package release archive
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          ARCHIVE="build/MacSnip-${TAG}-universal.zip"
+          ditto -c -k --norsrc --keepParent "build/MacSnip.app" "$ARCHIVE"
+          shasum -a 256 "$ARCHIVE" > "build/SHA256SUMS.txt"
+          cat "build/SHA256SUMS.txt"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          ARCHIVE="build/MacSnip-${TAG}-universal.zip"
+          CHECKSUM="$(awk '{print $1}' build/SHA256SUMS.txt)"
+
+          cat > /tmp/release-notes.md <<EOF
+          ## Installation (Universal: Apple Silicon & Intel / macOS 14+)
+          1. Download \`MacSnip-${TAG}-universal.zip\` below and unzip it.
+          2. Move \`MacSnip.app\` into \`/Applications/\`.
+          3. Because this release is ad-hoc signed, clear the macOS quarantine attribute before first launch:
+             \`\`\`bash
+             xattr -dr com.apple.quarantine "/Applications/MacSnip.app"
+             open "/Applications/MacSnip.app"
+             \`\`\`
+          4. Grant **Screen & System Audio Recording** permission in *System Settings → Privacy & Security → Screen & System Audio Recording*, then quit and reopen MacSnip.
+
+          ## SHA-256 Checksum
+          \`\`\`
+          ${CHECKSUM}  MacSnip-${TAG}-universal.zip
+          \`\`\`
+          EOF
+
+          gh release create "$TAG" "$ARCHIVE" \
+            --title "MacSnip $TAG" \
+            --generate-notes \
+            --notes-file /tmp/release-notes.md

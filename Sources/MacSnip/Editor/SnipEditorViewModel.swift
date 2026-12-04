@@ -64,9 +64,13 @@ public final class SnipEditorViewModel: ObservableObject {
     // Undo / Redo stacks
     @Published public private(set) var canUndo: Bool = false
     @Published public private(set) var canRedo: Bool = false
-    private var undoStack: [SnipDocumentSnapshot] = []
-    private var redoStack: [SnipDocumentSnapshot] = []
-    private let maxUndoDepth = 40
+    private var undoStack: [SnipUndoEntry] = []
+    private var redoStack: [SnipUndoEntry] = []
+    public let maxUndoDepth = 40
+    public let maxImageUndoDepth = 8
+
+    var undoStackCount: Int { undoStack.count }
+    var retainedUndoImageCount: Int { undoStack.filter(\.retainsImage).count }
 
     public init() {}
 
@@ -89,23 +93,50 @@ public final class SnipEditorViewModel: ObservableObject {
         }
     }
 
+    /// Pushes a lightweight annotation-only undo snapshot (does not retain a CGImage).
     public func pushUndoSnapshot() {
-        guard let img = baseImage else { return }
-        undoStack.append(SnipDocumentSnapshot(image: img, annotations: annotations))
-        if undoStack.count > maxUndoDepth {
-            undoStack.removeFirst()
-        }
+        guard baseImage != nil else { return }
+        undoStack.append(.annotations(annotations))
+        trimUndoStack()
         redoStack.removeAll()
         syncUndoFlags()
     }
 
+    /// Pushes a full image + annotations snapshot (used before destructive image edits like crop).
+    public func pushImageUndoSnapshot() {
+        guard let img = baseImage else { return }
+        undoStack.append(.imageAndAnnotations(image: img, annotations: annotations))
+        trimUndoStack()
+        redoStack.removeAll()
+        syncUndoFlags()
+    }
+
+    private func trimUndoStack() {
+        if undoStack.count > maxUndoDepth {
+            undoStack.removeFirst(undoStack.count - maxUndoDepth)
+        }
+        // Bound the number of retained full-resolution CGImages to prevent unbounded RAM growth across repeated crops.
+        while undoStack.filter(\.retainsImage).count > maxImageUndoDepth {
+            if let oldestImageIndex = undoStack.firstIndex(where: \.retainsImage) {
+                // Drop everything up to and including the oldest image snapshot so remaining annotation entries stay aligned with the surviving image.
+                undoStack.removeSubrange(0...oldestImageIndex)
+            } else {
+                break
+            }
+        }
+    }
+
     public func undo() {
         guard let currentImg = baseImage, let previous = undoStack.popLast() else { return }
-        redoStack.append(SnipDocumentSnapshot(image: currentImg, annotations: annotations))
-        let imageChanged = previous.image !== currentImg
-        self.baseImage = previous.image
-        self.annotations = previous.annotations
-        if imageChanged {
+        switch previous {
+        case .annotations(let prevAnnotations):
+            redoStack.append(.annotations(annotations))
+            self.annotations = prevAnnotations
+
+        case .imageAndAnnotations(let prevImage, let prevAnnotations):
+            redoStack.append(.imageAndAnnotations(image: currentImg, annotations: annotations))
+            self.baseImage = prevImage
+            self.annotations = prevAnnotations
             invalidateOCR()
             cropRect = nil
         }
@@ -114,14 +145,19 @@ public final class SnipEditorViewModel: ObservableObject {
 
     public func redo() {
         guard let currentImg = baseImage, let next = redoStack.popLast() else { return }
-        undoStack.append(SnipDocumentSnapshot(image: currentImg, annotations: annotations))
-        let imageChanged = next.image !== currentImg
-        self.baseImage = next.image
-        self.annotations = next.annotations
-        if imageChanged {
+        switch next {
+        case .annotations(let nextAnnotations):
+            undoStack.append(.annotations(annotations))
+            self.annotations = nextAnnotations
+
+        case .imageAndAnnotations(let nextImage, let nextAnnotations):
+            undoStack.append(.imageAndAnnotations(image: currentImg, annotations: annotations))
+            self.baseImage = nextImage
+            self.annotations = nextAnnotations
             invalidateOCR()
             cropRect = nil
         }
+        trimUndoStack()
         syncUndoFlags()
     }
 
@@ -178,7 +214,7 @@ public final class SnipEditorViewModel: ObservableObject {
         }
 
         guard let cropped = ImageProcessing.cropRectangle(image: img, rectInPixels: clamped) else { return }
-        pushUndoSnapshot()
+        pushImageUndoSnapshot()
         self.baseImage = cropped
         self.annotations = ImageProcessing.translateAnnotations(annotations, afterCroppingTo: clamped)
         self.cropRect = nil

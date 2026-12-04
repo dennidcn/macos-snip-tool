@@ -44,6 +44,13 @@ public final class AppSettings: ObservableObject {
         didSet { defaults.set(addBorderToSnips, forKey: Keys.addBorderToSnips) }
     }
 
+    @Published public var showInDock: Bool {
+        didSet {
+            defaults.set(showInDock, forKey: Keys.showInDock)
+            onShowInDockChanged?(showInDock)
+        }
+    }
+
     @Published public var hotkey: HotkeyConfig {
         didSet {
             if let data = try? JSONEncoder().encode(hotkey) {
@@ -54,6 +61,7 @@ public final class AppSettings: ObservableObject {
     }
 
     public var onHotkeyChanged: ((HotkeyConfig) -> Void)?
+    public var onShowInDockChanged: ((Bool) -> Void)?
 
     private enum Keys {
         static let defaultMode = "macsnip.defaultMode"
@@ -65,6 +73,7 @@ public final class AppSettings: ObservableObject {
         static let includeWindowShadow = "macsnip.includeWindowShadow"
         static let playCaptureSound = "macsnip.playCaptureSound"
         static let addBorderToSnips = "macsnip.addBorderToSnips"
+        static let showInDock = "macsnip.showInDock"
         static let hotkey = "macsnip.hotkey"
     }
 
@@ -97,6 +106,7 @@ public final class AppSettings: ObservableObject {
         self.includeWindowShadow = defaults.object(forKey: Keys.includeWindowShadow) as? Bool ?? false
         self.playCaptureSound = defaults.object(forKey: Keys.playCaptureSound) as? Bool ?? false
         self.addBorderToSnips = defaults.object(forKey: Keys.addBorderToSnips) as? Bool ?? false
+        self.showInDock = defaults.object(forKey: Keys.showInDock) as? Bool ?? false
 
         if let data = defaults.data(forKey: Keys.hotkey),
            let saved = try? JSONDecoder().decode(HotkeyConfig.self, from: data) {

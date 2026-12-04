@@ -615,7 +615,7 @@ public struct SnipEditorView: View {
             }
 
             VStack(spacing: 6) {
-                Text("Snipping Tool")
+                Text("MacSnip")
                     .font(.system(size: 22, weight: .semibold))
                 Text("Click **New** or press **\(HotkeyFormatter.displayString(for: settings.hotkey))** anywhere to capture your screen.")
                     .font(.system(size: 13))

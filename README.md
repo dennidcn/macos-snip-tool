@@ -1,18 +1,18 @@
-# MacSnip — Windows 11 Snipping Tool for macOS
+# MacSnip
 
-A native macOS (Swift + AppKit + SwiftUI + ScreenCaptureKit + Vision) implementation of the Windows 11 Snipping Tool.
+A native macOS (Swift + AppKit + SwiftUI + ScreenCaptureKit + Vision) screenshot and markup utility inspired by the Windows 11 snipping workflow.
 
-![Frozen capture overlay with floating Windows 11 mode bar](docs/screenshots/capture-overlay.png)
+![Frozen capture overlay with floating mode bar](docs/screenshots/capture-overlay.png)
 
 ## Screenshots
 
 ### Annotation, Markup & Quick Redact Editor
 Draw with the ballpoint pen, highlighter, and shapes, crop with undo/redo, or extract and quick-redact emails and phone numbers with Vision OCR.
 
-![Snipping Tool markup editor](docs/screenshots/editor.png)
+![MacSnip markup editor](docs/screenshots/editor.png)
 
 ### Floating Preview Toast & Settings
-By default, snips copy straight to your clipboard and show a non-disruptive Win+Shift+S–style preview toast right over your current desktop or fullscreen app.
+By default, snips copy straight to your clipboard and show a non-disruptive preview toast right over your current desktop or fullscreen app.
 
 <table>
   <tr>
@@ -20,7 +20,7 @@ By default, snips copy straight to your clipboard and show a non-disruptive Win+
       <img src="docs/screenshots/floating-toast.png" alt="Floating preview toast" />
     </td>
     <td width="36%" valign="top">
-      <img src="docs/screenshots/settings.png" alt="Snipping Tool Settings" />
+      <img src="docs/screenshots/settings.png" alt="MacSnip Settings" />
     </td>
   </tr>
 </table>
@@ -49,11 +49,11 @@ By default, snips copy straight to your clipboard and show a non-disruptive Win+
   - Auto-copies to clipboard and shows a **floating bottom-right preview toast (Win+Shift+S style)** by default so you stay right on your current desktop or fullscreen app.
   - Switchable in Settings to immediately open the Editor window, plus optional auto-save to `~/Pictures/Screenshots`.
 
-## Download (Apple Silicon / macOS 14+)
-Grab the latest prebuilt `Snipping Tool.app` zip from the [Releases](https://github.com/dennidcn/macos-snip-tool/releases) page, move it to `/Applications/`, and clear the ad-hoc quarantine flag on first run:
+## Download (Universal: Apple Silicon & Intel / macOS 14+)
+Grab the latest prebuilt `MacSnip.app` zip from the [Releases](https://github.com/dennidcn/macos-snip-tool/releases) page, move it to `/Applications/`, and clear the ad-hoc quarantine flag on first run:
 ```bash
-xattr -dr com.apple.quarantine "/Applications/Snipping Tool.app"
-open "/Applications/Snipping Tool.app"
+xattr -dr com.apple.quarantine "/Applications/MacSnip.app"
+open "/Applications/MacSnip.app"
 ```
 
 ## Build from Source
@@ -62,15 +62,20 @@ git clone https://github.com/dennidcn/macos-snip-tool.git
 cd macos-snip-tool
 chmod +x scripts/build_app.sh
 ./scripts/build_app.sh
-open "build/Snipping Tool.app"
+open "build/MacSnip.app"
+```
+
+To build a Universal binary (`arm64` + `x86_64`):
+```bash
+UNIVERSAL=1 ./scripts/build_app.sh
 ```
 
 To install permanently into Applications:
 ```bash
-cp -R "build/Snipping Tool.app" /Applications/
+cp -R "build/MacSnip.app" /Applications/
 ```
 
-> **First-run permission**: macOS requires granting **Screen & System Audio Recording** access in *System Settings → Privacy & Security → Screen & System Audio Recording*. After enabling it, quit and reopen Snipping Tool.
+> **First-run permission**: macOS requires granting **Screen & System Audio Recording** access in *System Settings → Privacy & Security → Screen & System Audio Recording*. After enabling it, quit and reopen MacSnip.
 
 ## AI Disclosure
 This project was designed and built with assistance from **Google Antigravity** (powered by Gemini 4 Neon) with reviews done by Opus 5.5 via Claude Code.

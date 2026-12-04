@@ -196,4 +196,100 @@ struct MacSnipTests {
         #expect(view.layer?.contents != nil)
         #expect(view.layer?.contentsScale == 2.0)
     }
+
+    @Test func captureStateMachineImmediateCaptureAndToggleCancel() {
+        var sm = CaptureSessionStateMachine()
+        #expect(sm.state == .idle)
+
+        // First trigger starts capture with generation 1.
+        #expect(sm.handleTrigger(delaySeconds: 0) == .startCapture(generation: 1))
+        #expect(sm.state == .capturingScreens(generation: 1))
+
+        // Duplicate press while capturing is debounced/ignored.
+        #expect(sm.handleTrigger(delaySeconds: 0) == .ignore)
+
+        // Capture succeeds -> overlay becomes active.
+        #expect(sm.finishCapture(generation: 1, succeeded: true) == true)
+        #expect(sm.state == .overlayActive)
+
+        // Trigger while overlay is active requests toggle-cancel.
+        #expect(sm.handleTrigger(delaySeconds: 0) == .cancelOverlay)
+
+        // Overlay dismissal returns to idle.
+        sm.finishOverlay()
+        #expect(sm.state == .idle)
+    }
+
+    @Test func captureStateMachineCountdownLifecycle() {
+        var sm = CaptureSessionStateMachine()
+
+        // Delayed trigger enters countdown.
+        #expect(sm.handleTrigger(delaySeconds: 3) == .startCountdown)
+        #expect(sm.state == .countingDown)
+
+        // Second trigger while counting down requests cancel.
+        #expect(sm.handleTrigger(delaySeconds: 3) == .cancelCountdown)
+        #expect(sm.cancelCountdown() == true)
+        #expect(sm.state == .idle)
+        #expect(sm.beginCaptureAfterCountdown() == nil)
+
+        // Restart countdown and let it fire into capture.
+        #expect(sm.handleTrigger(delaySeconds: 5) == .startCountdown)
+        let gen = sm.beginCaptureAfterCountdown()
+        #expect(gen == 1)
+        #expect(sm.state == .capturingScreens(generation: 1))
+    }
+
+    @Test func captureStateMachineRejectsStaleGeneration() {
+        var sm = CaptureSessionStateMachine()
+
+        // Capture 1 fails (e.g. timeout) and resets cleanly to idle.
+        #expect(sm.handleTrigger(delaySeconds: 0) == .startCapture(generation: 1))
+        #expect(sm.finishCapture(generation: 1, succeeded: false) == true)
+        #expect(sm.state == .idle)
+
+        // Capture 2 starts.
+        #expect(sm.handleTrigger(delaySeconds: 0) == .startCapture(generation: 2))
+        #expect(sm.state == .capturingScreens(generation: 2))
+
+        // Stale completion for generation 1 must be rejected without disturbing generation 2.
+        #expect(sm.finishCapture(generation: 1, succeeded: true) == false)
+        #expect(sm.state == .capturingScreens(generation: 2))
+
+        // Generation 2 completes normally.
+        #expect(sm.finishCapture(generation: 2, succeeded: true) == true)
+        #expect(sm.state == .overlayActive)
+    }
+
+    @Test @MainActor func undoMemorySeparatesAnnotationsAndCapsImageSnapshots() {
+        let vm = SnipEditorViewModel()
+        let base = makeSolidImage(width: 400, height: 300)
+        vm.loadNewSnip(base)
+
+        // Annotation-only undo steps should retain zero CGImage snapshots.
+        for i in 0..<15 {
+            vm.addAnnotation(.stroke(StrokeAnnotation(
+                points: [CGPoint(x: CGFloat(i), y: 10), CGPoint(x: CGFloat(i + 20), y: 20)],
+                color: .red,
+                lineWidth: 4,
+                isHighlighter: false
+            )))
+        }
+        #expect(vm.undoStackCount == 15)
+        #expect(vm.retainedUndoImageCount == 0)
+
+        // Repeated crops should cap retained CGImage snapshots to maxImageUndoDepth.
+        for step in 1...12 {
+            let inset = CGFloat(step * 4)
+            vm.cropRect = CGRect(x: 2, y: 2, width: CGFloat(vm.baseImage!.width) - 4, height: CGFloat(vm.baseImage!.height) - 4)
+            _ = inset
+            vm.applyCrop()
+        }
+        #expect(vm.retainedUndoImageCount == vm.maxImageUndoDepth)
+        let widthBeforeUndo = vm.baseImage!.width
+        vm.undo()
+        #expect(vm.baseImage!.width == widthBeforeUndo + 4)
+        vm.redo()
+        #expect(vm.baseImage!.width == widthBeforeUndo)
+    }
 }
