@@ -2,6 +2,29 @@
 
 A native macOS (Swift + AppKit + SwiftUI + ScreenCaptureKit + Vision) implementation of the Windows 11 Snipping Tool.
 
+![Frozen capture overlay with floating Windows 11 mode bar](docs/screenshots/capture-overlay.png)
+
+## Screenshots
+
+### Annotation, Markup & Quick Redact Editor
+Draw with the ballpoint pen, highlighter, and shapes, crop with undo/redo, or extract and quick-redact emails and phone numbers with Vision OCR.
+
+![Snipping Tool markup editor](docs/screenshots/editor.png)
+
+### Floating Preview Toast & Settings
+By default, snips copy straight to your clipboard and show a non-disruptive Win+Shift+S–style preview toast right over your current desktop or fullscreen app.
+
+<table>
+  <tr>
+    <td width="64%" valign="top">
+      <img src="docs/screenshots/floating-toast.png" alt="Floating preview toast" />
+    </td>
+    <td width="36%" valign="top">
+      <img src="docs/screenshots/settings.png" alt="Snipping Tool Settings" />
+    </td>
+  </tr>
+</table>
+
 ## Features
 - **4 Snipping Modes** with frozen Retina screen capture (menus, hover states, and tooltips stay frozen while you snip):
   - **Rectangle** (`1`): Drag any rectangle with live pixel dimension badge.
@@ -26,7 +49,14 @@ A native macOS (Swift + AppKit + SwiftUI + ScreenCaptureKit + Vision) implementa
   - Auto-copies to clipboard and shows a **floating bottom-right preview toast (Win+Shift+S style)** by default so you stay right on your current desktop or fullscreen app.
   - Switchable in Settings to immediately open the Editor window, plus optional auto-save to `~/Pictures/Screenshots`.
 
-## Build & Run
+## Download (Apple Silicon / macOS 14+)
+Grab the latest prebuilt `Snipping Tool.app` zip from the [Releases](https://github.com/dennidcn/macos-snip-tool/releases) page, move it to `/Applications/`, and clear the ad-hoc quarantine flag on first run:
+```bash
+xattr -dr com.apple.quarantine "/Applications/Snipping Tool.app"
+open "/Applications/Snipping Tool.app"
+```
+
+## Build from Source
 ```bash
 git clone https://github.com/dennidcn/macos-snip-tool.git
 cd macos-snip-tool
