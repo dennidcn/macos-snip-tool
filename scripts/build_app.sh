@@ -37,32 +37,65 @@ SWIFT_BUILD_ARGS=(
 
 if [[ "$UNIVERSAL" == "1" ]]; then
     echo "Building $EXECUTABLE_NAME v$VERSION (release, universal arm64 + x86_64)..."
-    SWIFT_BUILD_ARGS+=(--arch arm64 --arch x86_64)
-else
-    echo "Building $EXECUTABLE_NAME v$VERSION (release)..."
-fi
+    ARM_SCRATCH="$ROOT_DIR/.build/universal-arm64"
+    X86_SCRATCH="$ROOT_DIR/.build/universal-x86_64"
 
-CLANG_MODULE_CACHE_PATH=/tmp/swift-mc \
-SWIFT_MODULECACHE_PATH=/tmp/swift-mc \
-TMPDIR=/tmp \
-swift build "${SWIFT_BUILD_ARGS[@]}"
-
-BIN_DIR="$(
     CLANG_MODULE_CACHE_PATH=/tmp/swift-mc \
     SWIFT_MODULECACHE_PATH=/tmp/swift-mc \
     TMPDIR=/tmp \
-    swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path
-)"
-BIN_PATH="$BIN_DIR/$EXECUTABLE_NAME"
-if [[ ! -f "$BIN_PATH" ]]; then
-    echo "Error: Release binary not found at $BIN_PATH"
-    exit 1
+    swift build "${SWIFT_BUILD_ARGS[@]}" --scratch-path "$ARM_SCRATCH" --arch arm64
+
+    CLANG_MODULE_CACHE_PATH=/tmp/swift-mc \
+    SWIFT_MODULECACHE_PATH=/tmp/swift-mc \
+    TMPDIR=/tmp \
+    swift build "${SWIFT_BUILD_ARGS[@]}" --scratch-path "$X86_SCRATCH" --arch x86_64
+
+    ARM_BIN_DIR="$(
+        CLANG_MODULE_CACHE_PATH=/tmp/swift-mc \
+        SWIFT_MODULECACHE_PATH=/tmp/swift-mc \
+        TMPDIR=/tmp \
+        swift build "${SWIFT_BUILD_ARGS[@]}" --scratch-path "$ARM_SCRATCH" --arch arm64 --show-bin-path
+    )"
+    X86_BIN_DIR="$(
+        CLANG_MODULE_CACHE_PATH=/tmp/swift-mc \
+        SWIFT_MODULECACHE_PATH=/tmp/swift-mc \
+        TMPDIR=/tmp \
+        swift build "${SWIFT_BUILD_ARGS[@]}" --scratch-path "$X86_SCRATCH" --arch x86_64 --show-bin-path
+    )"
+    ARM_BIN="$ARM_BIN_DIR/$EXECUTABLE_NAME"
+    X86_BIN="$X86_BIN_DIR/$EXECUTABLE_NAME"
+    if [[ ! -f "$ARM_BIN" || ! -f "$X86_BIN" ]]; then
+        echo "Error: Release binaries not found at $ARM_BIN or $X86_BIN"
+        exit 1
+    fi
+else
+    echo "Building $EXECUTABLE_NAME v$VERSION (release)..."
+    CLANG_MODULE_CACHE_PATH=/tmp/swift-mc \
+    SWIFT_MODULECACHE_PATH=/tmp/swift-mc \
+    TMPDIR=/tmp \
+    swift build "${SWIFT_BUILD_ARGS[@]}"
+
+    BIN_DIR="$(
+        CLANG_MODULE_CACHE_PATH=/tmp/swift-mc \
+        SWIFT_MODULECACHE_PATH=/tmp/swift-mc \
+        TMPDIR=/tmp \
+        swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path
+    )"
+    BIN_PATH="$BIN_DIR/$EXECUTABLE_NAME"
+    if [[ ! -f "$BIN_PATH" ]]; then
+        echo "Error: Release binary not found at $BIN_PATH"
+        exit 1
+    fi
 fi
 
 echo "Assembling $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
-cp "$BIN_PATH" "$MACOS_DIR/$EXECUTABLE_NAME"
+if [[ "$UNIVERSAL" == "1" ]]; then
+    lipo -create "$ARM_BIN" "$X86_BIN" -output "$MACOS_DIR/$EXECUTABLE_NAME"
+else
+    cp "$BIN_PATH" "$MACOS_DIR/$EXECUTABLE_NAME"
+fi
 chmod +x "$MACOS_DIR/$EXECUTABLE_NAME"
 strip -S "$MACOS_DIR/$EXECUTABLE_NAME"
 
