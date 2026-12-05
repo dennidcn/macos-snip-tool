@@ -50,7 +50,7 @@ By default, snips copy straight to your clipboard and show a non-disruptive prev
   - Switchable in Settings to immediately open the Editor window, plus optional auto-save to `~/Pictures/Screenshots`.
 
 ## Download (Universal: Apple Silicon & Intel / macOS 14+)
-Grab the latest prebuilt `MacSnip.app` zip from the [Releases](https://github.com/dennidcn/macos-snip-tool/releases) page, move it to `/Applications/`, and clear the ad-hoc quarantine flag on first run:
+Grab the latest `MacSnip.dmg` from the [Releases](https://github.com/dennidcn/macos-snip-tool/releases) page, open it, drag **MacSnip** into **Applications**, and clear the ad-hoc quarantine flag on first run:
 ```bash
 xattr -dr com.apple.quarantine "/Applications/MacSnip.app"
 open "/Applications/MacSnip.app"

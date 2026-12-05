@@ -25,17 +25,17 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#v}"
-          chmod +x scripts/build_app.sh
+          chmod +x scripts/build_app.sh scripts/package_dmg.sh
           VERSION="$VERSION" ./scripts/build_app.sh
           lipo -info "build/MacSnip.app/Contents/MacOS/MacSnip"
           codesign --verify --strict "build/MacSnip.app"
 
-      - name: Package release archive
+      - name: Package universal DMG
         run: |
           TAG="${GITHUB_REF_NAME}"
-          ARCHIVE="build/MacSnip-${TAG}-universal.zip"
-          ditto -c -k --norsrc --keepParent "build/MacSnip.app" "$ARCHIVE"
-          shasum -a 256 "$ARCHIVE" > "build/SHA256SUMS.txt"
+          DMG="build/MacSnip-${TAG}-universal.dmg"
+          ./scripts/package_dmg.sh "build/MacSnip.app" "$DMG"
+          shasum -a 256 "$DMG" > "build/SHA256SUMS.txt"
           cat "build/SHA256SUMS.txt"
 
       - name: Create GitHub Release
@@ -43,13 +43,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          ARCHIVE="build/MacSnip-${TAG}-universal.zip"
+          DMG="build/MacSnip-${TAG}-universal.dmg"
           CHECKSUM="$(awk '{print $1}' build/SHA256SUMS.txt)"
 
           cat > /tmp/release-notes.md <<EOF
           ## Installation (Universal: Apple Silicon & Intel / macOS 14+)
-          1. Download \`MacSnip-${TAG}-universal.zip\` below and unzip it.
-          2. Move \`MacSnip.app\` into \`/Applications/\`.
+          1. Download \`MacSnip-${TAG}-universal.dmg\` below and open it.
+          2. Drag \`MacSnip.app\` into the **Applications** folder.
           3. Because this release is ad-hoc signed, clear the macOS quarantine attribute before first launch:
              \`\`\`bash
              xattr -dr com.apple.quarantine "/Applications/MacSnip.app"
@@ -59,11 +59,11 @@ jobs:
 
           ## SHA-256 Checksum
           \`\`\`
-          ${CHECKSUM}  MacSnip-${TAG}-universal.zip
+          ${CHECKSUM}  MacSnip-${TAG}-universal.dmg
           \`\`\`
           EOF
 
-          gh release create "$TAG" "$ARCHIVE" \
+          gh release create "$TAG" "$DMG" \
             --title "MacSnip $TAG" \
             --generate-notes \
             --notes-file /tmp/release-notes.md
