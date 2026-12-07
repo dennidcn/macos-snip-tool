@@ -13,24 +13,44 @@ jobs:
     runs-on: macos-15
 
     steps:
+      - name: Check if release already exists
+        id: check_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "Release ${GITHUB_REF_NAME} already exists; skipping duplicate workflow run."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Checkout
+        if: steps.check_release.outputs.exists != 'true'
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Run unit tests
+        if: steps.check_release.outputs.exists != 'true'
         run: swift test
 
       - name: Build universal MacSnip.app
+        if: steps.check_release.outputs.exists != 'true'
         env:
           UNIVERSAL: "1"
         run: |
           TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#v}"
-          chmod +x scripts/build_app.sh scripts/package_dmg.sh
-          VERSION="$VERSION" ./scripts/build_app.sh
+          BUILD_NUMBER="$(git rev-list --count HEAD)"
+          chmod +x scripts/build_app.sh scripts/package_dmg.sh scripts/release.sh
+          VERSION="$VERSION" BUILD_NUMBER="$BUILD_NUMBER" ./scripts/build_app.sh
           lipo -info "build/MacSnip.app/Contents/MacOS/MacSnip"
+          test -d "build/MacSnip.app/Contents/Frameworks/Sparkle.framework"
           codesign --verify --strict "build/MacSnip.app"
 
       - name: Package universal DMG
+        if: steps.check_release.outputs.exists != 'true'
         run: |
           TAG="${GITHUB_REF_NAME}"
           DMG="build/MacSnip-${TAG}-universal.dmg"
@@ -38,12 +58,68 @@ jobs:
           shasum -a 256 "$DMG" > "build/SHA256SUMS.txt"
           cat "build/SHA256SUMS.txt"
 
+      - name: Sign Sparkle appcast.xml
+        if: steps.check_release.outputs.exists != 'true'
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          BUILD_NUMBER="$(git rev-list --count HEAD)"
+          DMG_NAME="MacSnip-${TAG}-universal.dmg"
+          DMG="build/${DMG_NAME}"
+          DMG_SIZE="$(stat -f%z "$DMG")"
+          DMG_URL="https://github.com/dennidcn/macos-snip-tool/releases/download/${TAG}/${DMG_NAME}"
+          PUB_DATE="$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')"
+
+          if [[ -z "${SPARKLE_ED_PRIVATE_KEY:-}" ]]; then
+            echo "Error: SPARKLE_ED_PRIVATE_KEY repository secret is not set. Export your macsnip Sparkle key with 'generate_keys --account macsnip -x <file>' and add it to GitHub repo secrets." >&2
+            exit 1
+          fi
+
+          SIGN_UPDATE="$(find .build -path "*/Sparkle/bin/sign_update" -type f -perm +111 2>/dev/null | head -n 1 || true)"
+          if [[ -z "$SIGN_UPDATE" ]]; then
+            echo "Error: Sparkle sign_update binary not found under .build" >&2
+            exit 1
+          fi
+
+          SIG_OUT="$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$SIGN_UPDATE" --ed-key-file - "$DMG")"
+          ED_SIG_ATTR="$(echo "$SIG_OUT" | sed -n 's/.*\(sparkle:edSignature="[^"]*"\).*/\1/p')"
+          if [[ -z "$ED_SIG_ATTR" ]]; then
+            echo "Error: Failed to extract sparkle:edSignature from sign_update output." >&2
+            exit 1
+          fi
+
+          cat > "build/appcast.xml" <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <channel>
+              <title>MacSnip Changelog</title>
+              <link>https://github.com/dennidcn/macos-snip-tool/releases</link>
+              <description>Most recent updates to MacSnip for macOS.</description>
+              <language>en</language>
+              <item>
+                <title>MacSnip ${VERSION}</title>
+                <pubDate>${PUB_DATE}</pubDate>
+                <sparkle:version>${BUILD_NUMBER}</sparkle:version>
+                <sparkle:shortVersionString>${VERSION}</sparkle:shortVersionString>
+                <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+                <enclosure url="${DMG_URL}" length="${DMG_SIZE}" type="application/octet-stream" ${ED_SIG_ATTR}/>
+              </item>
+            </channel>
+          </rss>
+          EOF
+
+          cat "build/appcast.xml"
+
       - name: Create GitHub Release
+        if: steps.check_release.outputs.exists != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
           DMG="build/MacSnip-${TAG}-universal.dmg"
+          APPCAST="build/appcast.xml"
           CHECKSUM="$(awk '{print $1}' build/SHA256SUMS.txt)"
 
           cat > /tmp/release-notes.md <<EOF
@@ -59,13 +135,15 @@ jobs:
                \`\`\`
           4. Grant **Screen & System Audio Recording** permission in *System Settings → Privacy & Security → Screen & System Audio Recording*, then quit and reopen MacSnip.
 
+          Future updates can be installed directly inside MacSnip (**Check for Updates…**) and are cryptographically verified via Sparkle 2 EdDSA signatures.
+
           ## SHA-256 Checksum
           \`\`\`
           ${CHECKSUM}  MacSnip-${TAG}-universal.dmg
           \`\`\`
           EOF
 
-          gh release create "$TAG" "$DMG" \
+          gh release create "$TAG" "$DMG" "$APPCAST" \
             --title "MacSnip $TAG" \
             --generate-notes \
             --notes-file /tmp/release-notes.md

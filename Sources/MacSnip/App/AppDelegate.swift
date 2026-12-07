@@ -5,6 +5,7 @@ import SwiftUI
 public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let settings = AppSettings.shared
     private let settingsViewModel = SettingsViewModel()
+    private lazy var updater = UpdaterManager()
     private let editorViewModel = SnipEditorViewModel()
     private let overlayController = CaptureOverlayController()
     private let countdownHUD = DelayCountdownHUD()
@@ -37,6 +38,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         setupGlobalHotkey()
         setupSettingsObservers()
         setupSystemObservers()
+        _ = updater
         createEditorWindow()
         if settings.showInDock {
             showEditorWindow()
@@ -148,7 +150,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     public func showSettingsWindow() {
         if settingsWindow == nil {
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 490, height: 500),
+                contentRect: NSRect(x: 0, y: 0, width: 490, height: 575),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false
@@ -156,7 +158,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             window.title = "MacSnip Settings"
             window.center()
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: SettingsView(settings: settings, uiState: settingsViewModel))
+            window.contentView = NSHostingView(rootView: SettingsView(settings: settings, uiState: settingsViewModel, updater: updater))
             self.settingsWindow = window
         }
         settingsViewModel.refreshPermission()
@@ -209,6 +211,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         settingsItem.target = self
         menu.addItem(settingsItem)
 
+        let updateItem = NSMenuItem(title: "Check for Updates…", action: #selector(menuCheckForUpdates), keyEquivalent: "")
+        updateItem.target = self
+        menu.addItem(updateItem)
+
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(title: "Quit MacSnip", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -237,6 +243,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         showSettingsWindow()
     }
 
+    @objc private func menuCheckForUpdates() {
+        updater.checkForUpdates()
+    }
+
     // MARK: - Main App Menu Bar
 
     private func setupMainMenu() {
@@ -246,6 +256,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About MacSnip", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let checkUpdatesItem = NSMenuItem(title: "Check for Updates…", action: #selector(menuCheckForUpdates), keyEquivalent: "")
+        checkUpdatesItem.target = self
+        appMenu.addItem(checkUpdatesItem)
         appMenu.addItem(.separator())
         let prefsItem = NSMenuItem(title: "Settings…", action: #selector(menuOpenSettings), keyEquivalent: ",")
         prefsItem.target = self

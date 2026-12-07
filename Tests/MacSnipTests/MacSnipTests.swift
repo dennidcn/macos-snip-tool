@@ -292,4 +292,21 @@ struct MacSnipTests {
         vm.redo()
         #expect(vm.baseImage!.width == widthBeforeUndo)
     }
+
+    @Test @MainActor func updaterConfigurationValidation() {
+        let validFeed = "https://github.com/dennidcn/macos-snip-tool/releases/latest/download/appcast.xml"
+        let validKey = "2w4TAWqxwDETwhmeiTMRVG2h1hT4HttxhpOK9SxeIew="
+
+        #expect(UpdaterManager.hasValidConfiguration(bundleExtension: "app", feedURL: validFeed, publicEDKey: validKey))
+        #expect(!UpdaterManager.hasValidConfiguration(bundleExtension: "", feedURL: validFeed, publicEDKey: validKey))
+        #expect(!UpdaterManager.hasValidConfiguration(bundleExtension: "app", feedURL: "http://example.com/appcast.xml", publicEDKey: validKey))
+        #expect(!UpdaterManager.hasValidConfiguration(bundleExtension: "app", feedURL: "", publicEDKey: validKey))
+        #expect(!UpdaterManager.hasValidConfiguration(bundleExtension: "app", feedURL: validFeed, publicEDKey: "__PLACEHOLDER__"))
+        #expect(!UpdaterManager.hasValidConfiguration(bundleExtension: "app", feedURL: validFeed, publicEDKey: nil))
+
+        // In `swift test`, Bundle.main is not a packaged .app bundle, so UpdaterManager safely stays inactive.
+        let manager = UpdaterManager()
+        #expect(!manager.isAvailable)
+        #expect(!manager.canCheckForUpdates)
+    }
 }

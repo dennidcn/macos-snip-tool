@@ -48,6 +48,8 @@ By default, snips copy straight to your clipboard and show a non-disruptive prev
 - **Post-Capture Workflow**:
   - Auto-copies to clipboard and shows a **floating bottom-right preview toast (Win+Shift+S style)** by default so you stay right on your current desktop or fullscreen app.
   - Switchable in Settings to immediately open the Editor window, plus optional auto-save to `~/Pictures/Screenshots`.
+- **Automatic Updates (Sparkle 2)**:
+  - Checks for new GitHub Releases automatically (configurable in Settings) or on demand via **Check for Updates…** in the menu bar / app menu, verified with EdDSA signatures.
 
 ## Download (Universal: Apple Silicon & Intel / macOS 14+)
 Grab the latest `MacSnip.dmg` from the [Releases](https://github.com/dennidcn/macos-snip-tool/releases) page, open it, and drag **MacSnip** into **Applications**.
@@ -78,6 +80,15 @@ To install permanently into Applications:
 ```bash
 cp -R "build/MacSnip.app" /Applications/
 ```
+
+### Releasing with Sparkle 2 updates
+The release public key (`SUPublicEDKey`) is stored in `Resources/Info.plist.template` (matching the `macsnip` private key in macOS Keychain generated via `.build/artifacts/sparkle/Sparkle/bin/generate_keys --account macsnip`).
+
+- **Local release** (builds universal `.app` + `.dmg`, signs `appcast.xml` via Keychain, and publishes to GitHub Releases):
+  ```bash
+  scripts/release.sh --version 1.2.0 --publish
+  ```
+- **Automated GitHub Actions release**: Add the exported private key (`generate_keys --account macsnip -x <file>`) as the `SPARKLE_ED_PRIVATE_KEY` repository secret, then push a `v*` tag.
 
 > **First-run permission**: macOS requires granting **Screen & System Audio Recording** access in *System Settings → Privacy & Security → Screen & System Audio Recording*. After enabling it, quit and reopen MacSnip.
 

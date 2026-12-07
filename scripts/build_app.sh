@@ -4,11 +4,11 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="MacSnip"
 EXECUTABLE_NAME="MacSnip"
-BUNDLE_ID="com.macsnip.app"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 CONTENTS="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
+FRAMEWORKS_DIR="$CONTENTS/Frameworks"
 RESOURCES_DIR="$CONTENTS/Resources"
 
 # Determine version from VERSION env var, latest git tag (stripping leading 'v'), or fallback.
@@ -19,11 +19,44 @@ if [[ -z "${VERSION:-}" ]]; then
         VERSION="1.1.0"
     fi
 fi
-BUILD_NUMBER="${BUILD_NUMBER:-1}"
+
+# Determine monotonic build number (used by Sparkle as sparkle:version / CFBundleVersion).
+if [[ -z "${BUILD_NUMBER:-}" ]]; then
+    if COMMIT_COUNT="$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null)" && [[ "$COMMIT_COUNT" =~ ^[0-9]+$ ]] && [[ "$COMMIT_COUNT" -gt 0 ]]; then
+        BUILD_NUMBER="$COMMIT_COUNT"
+    else
+        BUILD_NUMBER="1"
+    fi
+fi
+
 UNIVERSAL="${UNIVERSAL:-0}"
+SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY:-}"
+CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+
+if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9.-]+)?$ ]]; then
+    echo "Error: invalid VERSION '$VERSION' (expected semver like 1.2.0)" >&2
+    exit 1
+fi
+if [[ ! "$BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
+    echo "Error: invalid BUILD_NUMBER '$BUILD_NUMBER' (expected positive integer)" >&2
+    exit 1
+fi
+if [[ -n "$SPARKLE_PUBLIC_KEY" && ! "$SPARKLE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/=]+$ ]]; then
+    echo "Error: invalid SPARKLE_PUBLIC_KEY (expected base64)" >&2
+    exit 1
+fi
 
 cd "$ROOT_DIR"
 mkdir -p /tmp/swift-mc /tmp/swiftpm-cache /tmp/swiftpm-config /tmp/swiftpm-sec
+
+# On Command Line Tools with macOS 27 SDK, SwiftUI @State requires SwiftUIMacros (Xcode-only);
+# fall back to MacOSX26.5.sdk automatically when present.
+if [[ -z "${SDKROOT:-}" ]] && [[ ! -f "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib" ]]; then
+    if [[ -d "/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk" ]] && [[ "$(xcode-select -p 2>/dev/null || true)" == "/Library/Developer/CommandLineTools" ]]; then
+        export SDKROOT="/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk"
+        echo "Using SDKROOT=$SDKROOT (Command Line Tools without SwiftUIMacros)"
+    fi
+fi
 
 SWIFT_BUILD_ARGS=(
     -c release
@@ -36,19 +69,19 @@ SWIFT_BUILD_ARGS=(
 )
 
 if [[ "$UNIVERSAL" == "1" ]]; then
-    echo "Building $EXECUTABLE_NAME v$VERSION (release, universal arm64 + x86_64)..."
+    echo "Building $EXECUTABLE_NAME v$VERSION+$BUILD_NUMBER (release, universal arm64 + x86_64)..."
     ARM_SCRATCH="$ROOT_DIR/.build/universal-arm64"
     X86_SCRATCH="$ROOT_DIR/.build/universal-x86_64"
 
     CLANG_MODULE_CACHE_PATH=/tmp/swift-mc \
     SWIFT_MODULECACHE_PATH=/tmp/swift-mc \
     TMPDIR=/tmp \
-    swift build "${SWIFT_BUILD_ARGS[@]}" --scratch-path "$ARM_SCRATCH" --arch arm64
+    swift build "${SWIFT_BUILD_ARGS[@]}" --scratch-path "$ARM_SCRATCH" --arch arm64 --product "$EXECUTABLE_NAME"
 
     CLANG_MODULE_CACHE_PATH=/tmp/swift-mc \
     SWIFT_MODULECACHE_PATH=/tmp/swift-mc \
     TMPDIR=/tmp \
-    swift build "${SWIFT_BUILD_ARGS[@]}" --scratch-path "$X86_SCRATCH" --arch x86_64
+    swift build "${SWIFT_BUILD_ARGS[@]}" --scratch-path "$X86_SCRATCH" --arch x86_64 --product "$EXECUTABLE_NAME"
 
     ARM_BIN_DIR="$(
         CLANG_MODULE_CACHE_PATH=/tmp/swift-mc \
@@ -65,15 +98,15 @@ if [[ "$UNIVERSAL" == "1" ]]; then
     ARM_BIN="$ARM_BIN_DIR/$EXECUTABLE_NAME"
     X86_BIN="$X86_BIN_DIR/$EXECUTABLE_NAME"
     if [[ ! -f "$ARM_BIN" || ! -f "$X86_BIN" ]]; then
-        echo "Error: Release binaries not found at $ARM_BIN or $X86_BIN"
+        echo "Error: Release binaries not found at $ARM_BIN or $X86_BIN" >&2
         exit 1
     fi
 else
-    echo "Building $EXECUTABLE_NAME v$VERSION (release)..."
+    echo "Building $EXECUTABLE_NAME v$VERSION+$BUILD_NUMBER (release)..."
     CLANG_MODULE_CACHE_PATH=/tmp/swift-mc \
     SWIFT_MODULECACHE_PATH=/tmp/swift-mc \
     TMPDIR=/tmp \
-    swift build "${SWIFT_BUILD_ARGS[@]}"
+    swift build "${SWIFT_BUILD_ARGS[@]}" --product "$EXECUTABLE_NAME"
 
     BIN_DIR="$(
         CLANG_MODULE_CACHE_PATH=/tmp/swift-mc \
@@ -83,14 +116,14 @@ else
     )"
     BIN_PATH="$BIN_DIR/$EXECUTABLE_NAME"
     if [[ ! -f "$BIN_PATH" ]]; then
-        echo "Error: Release binary not found at $BIN_PATH"
+        echo "Error: Release binary not found at $BIN_PATH" >&2
         exit 1
     fi
 fi
 
 echo "Assembling $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
-mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
+mkdir -p "$MACOS_DIR" "$FRAMEWORKS_DIR" "$RESOURCES_DIR"
 if [[ "$UNIVERSAL" == "1" ]]; then
     lipo -create "$ARM_BIN" "$X86_BIN" -output "$MACOS_DIR/$EXECUTABLE_NAME"
 else
@@ -98,6 +131,17 @@ else
 fi
 chmod +x "$MACOS_DIR/$EXECUTABLE_NAME"
 strip -S "$MACOS_DIR/$EXECUTABLE_NAME"
+
+# Embed Sparkle.framework from SwiftPM artifacts.
+SPARKLE_FW="$(find "$ROOT_DIR/.build/artifacts" -path "*/macos-*/Sparkle.framework" -type d 2>/dev/null | head -n 1 || true)"
+if [[ -z "$SPARKLE_FW" ]]; then
+    SPARKLE_FW="$(find "$ROOT_DIR/.build" -name "Sparkle.framework" -type d 2>/dev/null | head -n 1 || true)"
+fi
+if [[ -z "$SPARKLE_FW" ]]; then
+    echo "Error: Sparkle.framework not found under .build" >&2
+    exit 1
+fi
+ditto "$SPARKLE_FW" "$FRAMEWORKS_DIR/Sparkle.framework"
 
 # Generate native .icns icon directly in Swift (PNG-backed Apple ICNS container)
 CLANG_MODULE_CACHE_PATH=/tmp/swift-mc SWIFT_MODULECACHE_PATH=/tmp/swift-mc TMPDIR=/tmp swift -module-cache-path /tmp/swift-mc - "$RESOURCES_DIR/AppIcon.icns" <<'SWIFT_ICON'
@@ -209,48 +253,37 @@ SWIFT_ICON
 
 rm -rf "$BUILD_DIR/AppIcon.iconset"
 
-cat > "$CONTENTS/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleDevelopmentRegion</key>
-    <string>en</string>
-    <key>CFBundleDisplayName</key>
-    <string>$APP_NAME</string>
-    <key>CFBundleExecutable</key>
-    <string>$EXECUTABLE_NAME</string>
-    <key>CFBundleIconFile</key>
-    <string>AppIcon</string>
-    <key>CFBundleIdentifier</key>
-    <string>$BUNDLE_ID</string>
-    <key>CFBundleInfoDictionaryVersion</key>
-    <string>6.0</string>
-    <key>CFBundleName</key>
-    <string>$APP_NAME</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>$VERSION</string>
-    <key>CFBundleVersion</key>
-    <string>$BUILD_NUMBER</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>14.0</string>
-    <key>LSUIElement</key>
-    <true/>
-    <key>NSHighResolutionCapable</key>
-    <true/>
-    <key>NSAppSleepDisabled</key>
-    <true/>
-    <key>NSPrincipalClass</key>
-    <string>NSApplication</string>
-    <key>NSScreenCaptureUsageDescription</key>
-    <string>MacSnip needs Screen Recording access to capture regions, windows, and displays.</string>
-</dict>
-</plist>
-EOF
+# Populate Info.plist safely via PlistBuddy from template.
+cp "$ROOT_DIR/Resources/Info.plist.template" "$CONTENTS/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$CONTENTS/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$CONTENTS/Info.plist"
+if [[ -n "$SPARKLE_PUBLIC_KEY" ]]; then
+    /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey $SPARKLE_PUBLIC_KEY" "$CONTENTS/Info.plist"
+fi
 
-echo "Ad-hoc signing $APP_BUNDLE..."
-codesign --force --sign - "$APP_BUNDLE"
+# Sign bundle inside-out (per Sparkle 2 signing requirements; avoids deprecated --deep).
+# Ad-hoc (-) by default for open-source releases; enables Hardened Runtime automatically when a Developer ID is supplied.
+echo "Signing $APP_BUNDLE (identity: $CODESIGN_IDENTITY)..."
+CODESIGN_FLAGS=(--force --sign "$CODESIGN_IDENTITY")
+if [[ "$CODESIGN_IDENTITY" != "-" ]]; then
+    CODESIGN_FLAGS+=(--options runtime --timestamp)
+fi
 
-echo "Done! Built: $APP_BUNDLE (v$VERSION)"
+SPARKLE_DEST="$FRAMEWORKS_DIR/Sparkle.framework"
+SPARKLE_VER="$SPARKLE_DEST/Versions/B"
+for component in \
+    "$SPARKLE_VER/XPCServices/Installer.xpc" \
+    "$SPARKLE_VER/XPCServices/Downloader.xpc" \
+    "$SPARKLE_VER/Autoupdate" \
+    "$SPARKLE_VER/Updater.app" \
+    "$SPARKLE_DEST" \
+    "$APP_BUNDLE"
+do
+    if [[ -e "$component" ]]; then
+        codesign "${CODESIGN_FLAGS[@]}" "$component"
+    fi
+done
+codesign --verify --strict "$APP_BUNDLE"
+
+echo "Done! Built: $APP_BUNDLE (v$VERSION+$BUILD_NUMBER)"
+file "$MACOS_DIR/$EXECUTABLE_NAME"

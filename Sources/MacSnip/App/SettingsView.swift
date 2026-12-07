@@ -56,10 +56,23 @@ public final class SettingsViewModel: ObservableObject {
 public struct SettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var uiState: SettingsViewModel
+    @ObservedObject var updater: UpdaterManager
 
-    public init(settings: AppSettings, uiState: SettingsViewModel) {
+    public init(settings: AppSettings, uiState: SettingsViewModel, updater: UpdaterManager) {
         self.settings = settings
         self.uiState = uiState
+        self.updater = updater
+    }
+
+    private var autoCheckUpdatesBinding: Binding<Bool> {
+        Binding(
+            get: { updater.automaticallyChecksForUpdates },
+            set: { updater.automaticallyChecksForUpdates = $0 }
+        )
+    }
+
+    private var appVersion: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "dev"
     }
 
     public var body: some View {
@@ -156,9 +169,23 @@ public struct SettingsView: View {
                     .controlSize(.small)
                 }
             }
+
+            Section("Updates") {
+                if updater.isAvailable {
+                    Toggle("Automatically check for MacSnip updates", isOn: autoCheckUpdatesBinding)
+                }
+
+                LabeledContent("MacSnip \(appVersion)") {
+                    Button("Check for Updates…") {
+                        updater.checkForUpdates()
+                    }
+                    .controlSize(.small)
+                    .disabled(updater.isAvailable && !updater.canCheckForUpdates)
+                }
+            }
         }
         .formStyle(.grouped)
-        .frame(width: 490, height: 500)
+        .frame(width: 490, height: 575)
         .onDisappear {
             uiState.stopRecording()
         }
