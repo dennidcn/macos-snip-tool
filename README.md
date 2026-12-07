@@ -50,11 +50,15 @@ By default, snips copy straight to your clipboard and show a non-disruptive prev
   - Switchable in Settings to immediately open the Editor window, plus optional auto-save to `~/Pictures/Screenshots`.
 
 ## Download (Universal: Apple Silicon & Intel / macOS 14+)
-Grab the latest `MacSnip.dmg` from the [Releases](https://github.com/dennidcn/macos-snip-tool/releases) page, open it, drag **MacSnip** into **Applications**, and clear the ad-hoc quarantine flag on first run:
-```bash
-xattr -dr com.apple.quarantine "/Applications/MacSnip.app"
-open "/Applications/MacSnip.app"
-```
+Grab the latest `MacSnip.dmg` from the [Releases](https://github.com/dennidcn/macos-snip-tool/releases) page, open it, and drag **MacSnip** into **Applications**.
+
+Because MacSnip is open-source and ad-hoc signed (not Apple-notarized), macOS will show an *"Apple could not verify MacSnip"* warning the first time you open it. To allow it once:
+- **Via System Settings (no Terminal):** Click **Done**, open **System Settings → Privacy & Security**, scroll down to **Security**, and click **Open Anyway** next to MacSnip.
+- **Or via Terminal:**
+  ```bash
+  xattr -dr com.apple.quarantine "/Applications/MacSnip.app"
+  open "/Applications/MacSnip.app"
+  ```
 
 ## Build from Source
 ```bash

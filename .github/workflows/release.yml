@@ -50,11 +50,13 @@ jobs:
           ## Installation (Universal: Apple Silicon & Intel / macOS 14+)
           1. Download \`MacSnip-${TAG}-universal.dmg\` below and open it.
           2. Drag \`MacSnip.app\` into the **Applications** folder.
-          3. Because this release is ad-hoc signed, clear the macOS quarantine attribute before first launch:
-             \`\`\`bash
-             xattr -dr com.apple.quarantine "/Applications/MacSnip.app"
-             open "/Applications/MacSnip.app"
-             \`\`\`
+          3. Because this release is ad-hoc signed (not Apple-notarized), allow it once on first launch:
+             - **System Settings (no Terminal):** Try opening MacSnip, click **Done**, then go to *System Settings → Privacy & Security*, scroll to **Security**, and click **Open Anyway**.
+             - **Or Terminal:**
+               \`\`\`bash
+               xattr -dr com.apple.quarantine "/Applications/MacSnip.app"
+               open "/Applications/MacSnip.app"
+               \`\`\`
           4. Grant **Screen & System Audio Recording** permission in *System Settings → Privacy & Security → Screen & System Audio Recording*, then quit and reopen MacSnip.
 
           ## SHA-256 Checksum
